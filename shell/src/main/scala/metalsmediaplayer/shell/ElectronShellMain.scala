@@ -300,31 +300,67 @@ object ElectronShellMain extends IOApp.Simple:
       } *> loadRenderer(window)
 
     private def createApplicationMenu(): Unit =
-      val template = js.Array(
+      val template = js.Array[js.Any]()
+
+      if isMac then
+        template.push(js.Dynamic.literal(role = "appMenu"))
+
+      template.push(
         js.Dynamic.literal(
           label = "File",
           submenu = js.Array(
-            menuItem("Open Files", "CmdOrCtrl+O", ShellCommands.OpenFiles),
-            menuItem("Open URL", "CmdOrCtrl+L", ShellCommands.OpenUrl),
-            menuItem("Add Subtitle", "CmdOrCtrl+Shift+O", ShellCommands.OpenSubtitle),
+            menuItem("Open Files", ShellCommands.OpenFiles, "CmdOrCtrl+O"),
+            menuItem("Open URL", ShellCommands.OpenUrl, "CmdOrCtrl+L"),
+            menuItem("Add Subtitle", ShellCommands.OpenSubtitle, "CmdOrCtrl+Shift+O"),
             js.Dynamic.literal(`type` = "separator"),
             js.Dynamic.literal(role = "quit")
           )
-        ),
+        )
+      )
+
+      template.push(
+        js.Dynamic.literal(
+          label = "Edit",
+          submenu = js.Array(
+            js.Dynamic.literal(role = "undo"),
+            js.Dynamic.literal(role = "redo"),
+            js.Dynamic.literal(`type` = "separator"),
+            js.Dynamic.literal(role = "cut"),
+            js.Dynamic.literal(role = "copy"),
+            js.Dynamic.literal(role = "paste"),
+            js.Dynamic.literal(role = "pasteAndMatchStyle"),
+            js.Dynamic.literal(role = "delete"),
+            js.Dynamic.literal(role = "selectAll")
+          )
+        )
+      )
+
+      template.push(
         js.Dynamic.literal(
           label = "Playback",
           submenu = js.Array(
-            menuItem("Return Home", "CmdOrCtrl+H", ShellCommands.GoHome),
-            menuItem("Play or Pause", "Space", ShellCommands.TogglePlayback),
-            menuItem("Toggle Fullscreen", "F", ShellCommands.ToggleFullscreen)
+            menuItem("Return Home", ShellCommands.GoHome, "CmdOrCtrl+Shift+H"),
+            menuItem("Play or Pause", ShellCommands.TogglePlayback),
+            menuItem("Toggle Fullscreen", ShellCommands.ToggleFullscreen, fullscreenAccelerator)
           )
-        ),
-        js.Dynamic.literal(role = "windowMenu")
+        )
       )
+
+      template.push(js.Dynamic.literal(role = "windowMenu"))
 
       menu.setApplicationMenu(menu.buildFromTemplate(template))
 
-    private def menuItem(label: String, accelerator: String, commandName: String): js.Dynamic =
+    private def isMac: Boolean =
+      js.Dynamic.global.process.platform.asInstanceOf[String] == "darwin"
+
+    private def fullscreenAccelerator: String =
+      if isMac then "Ctrl+Command+F" else "F11"
+
+    private def menuItem(
+        label: String,
+        commandName: String,
+        accelerator: js.UndefOr[String] = js.undefined
+    ): js.Dynamic =
       js.Dynamic.literal(
         label = label,
         accelerator = accelerator,
@@ -725,50 +761,68 @@ object ElectronShellMain extends IOApp.Simple:
 
         torrent.on(
           "infoHash",
-          (() => dispatcher.unsafeRunAndForget(refreshTorrentStatus(session, "opening", "Info hash resolved."))): js.Function0[Unit]
+          js.Any
+            .fromFunction0(() => dispatcher.unsafeRunAndForget(refreshTorrentStatus(session, "opening", "Info hash resolved.")))
+            .asInstanceOf[js.Function0[Unit]]
         )
         torrent.on(
           "metadata",
-          (() => dispatcher.unsafeRunAndForget(refreshTorrentStatus(session, "metadata", "Torrent metadata acquired."))): js.Function0[Unit]
+          js.Any
+            .fromFunction0(() => dispatcher.unsafeRunAndForget(refreshTorrentStatus(session, "metadata", "Torrent metadata acquired.")))
+            .asInstanceOf[js.Function0[Unit]]
         )
         torrent.on(
           "download",
-          ((_: js.Any) => dispatcher.unsafeRunAndForget(refreshTorrentStatus(session, "downloading", "Downloading and streaming.")))
+          js.Any
+            .fromFunction1((_: js.Any) =>
+              dispatcher.unsafeRunAndForget(refreshTorrentStatus(session, "downloading", "Downloading and streaming."))
+            )
             .asInstanceOf[js.Function1[js.Any, Unit]]
         )
         torrent.on(
           "upload",
-          ((_: js.Any) => dispatcher.unsafeRunAndForget(refreshTorrentStatus(session, "downloading", "Downloading and streaming.")))
+          js.Any
+            .fromFunction1((_: js.Any) =>
+              dispatcher.unsafeRunAndForget(refreshTorrentStatus(session, "downloading", "Downloading and streaming."))
+            )
             .asInstanceOf[js.Function1[js.Any, Unit]]
         )
         torrent.on(
           "done",
-          (() => dispatcher.unsafeRunAndForget(refreshTorrentStatus(session, "complete", "Torrent finished downloading."))): js.Function0[Unit]
+          js.Any
+            .fromFunction0(() => dispatcher.unsafeRunAndForget(refreshTorrentStatus(session, "complete", "Torrent finished downloading.")))
+            .asInstanceOf[js.Function0[Unit]]
         )
         torrent.on(
           "warning",
-          ((warning: js.Dynamic) =>
-            dispatcher.unsafeRunAndForget(refreshTorrentStatus(session, "warning", warning.message.toString))
-          ).asInstanceOf[js.Function1[js.Dynamic, Unit]]
+          js.Any
+            .fromFunction1((warning: js.Dynamic) =>
+              dispatcher.unsafeRunAndForget(refreshTorrentStatus(session, "warning", warning.message.toString))
+            )
+            .asInstanceOf[js.Function1[js.Dynamic, Unit]]
         )
         torrent.on(
           "error",
-          ((error: js.Dynamic) =>
-            val message = optString(error, "message").getOrElse("Torrent failed to open.")
-            dispatcher.unsafeRunAndForget(refreshTorrentStatus(session, "error", message))
-            callback(Right(ResolveResponse(Nil, List(message))))
-          ).asInstanceOf[js.Function1[js.Dynamic, Unit]]
+          js.Any
+            .fromFunction1((error: js.Dynamic) =>
+              val message = optString(error, "message").getOrElse("Torrent failed to open.")
+              dispatcher.unsafeRunAndForget(refreshTorrentStatus(session, "error", message))
+              callback(Right(ResolveResponse(Nil, List(message))))
+            )
+            .asInstanceOf[js.Function1[js.Dynamic, Unit]]
         )
         torrent.on(
           "ready",
-          (() =>
-            dispatcher.unsafeRunAndForget(
-              buildTorrentItems(session).attempt.flatMap {
-                case Left(error) => IO(callback(Right(ResolveResponse(Nil, List(error.getMessage)))))
-                case Right(response) => IO(callback(Right(response)))
-              }
+          js.Any
+            .fromFunction0(() =>
+              dispatcher.unsafeRunAndForget(
+                buildTorrentItems(session).attempt.flatMap {
+                  case Left(error) => IO(callback(Right(ResolveResponse(Nil, List(error.getMessage)))))
+                  case Right(response) => IO(callback(Right(response)))
+                }
+              )
             )
-          ): js.Function0[Unit]
+            .asInstanceOf[js.Function0[Unit]]
         )
       }
 
@@ -825,22 +879,27 @@ object ElectronShellMain extends IOApp.Simple:
     private def createTorrentServer(session: TorrentSession): IO[String] =
       IO.async_[String] { callback =>
         val server = httpModule.createServer(
-          ((request: js.Dynamic, response: js.Dynamic) => serveTorrentRequest(session, request, response))
+          js.Any
+            .fromFunction2((request: js.Dynamic, response: js.Dynamic) => serveTorrentRequest(session, request, response))
             .asInstanceOf[js.Function2[js.Dynamic, js.Dynamic, Unit]]
         )
 
         server.once(
           "error",
-          ((error: js.Dynamic) => callback(Left(js.JavaScriptException(error)))).asInstanceOf[js.Function1[js.Dynamic, Unit]]
+          js.Any
+            .fromFunction1((error: js.Dynamic) => callback(Left(js.JavaScriptException(error))))
+            .asInstanceOf[js.Function1[js.Dynamic, Unit]]
         )
         server.listen(
           0,
           "127.0.0.1",
-          (() =>
-            val address = server.address()
-            session.server = Some(server)
-            callback(Right(s"http://127.0.0.1:${address.port.asInstanceOf[Int]}/session/${session.sessionId}"))
-          ): js.Function0[Unit]
+          js.Any
+            .fromFunction0(() =>
+              val address = server.address()
+              session.server = Some(server)
+              callback(Right(s"http://127.0.0.1:${address.port.asInstanceOf[Int]}/session/${session.sessionId}"))
+            )
+            .asInstanceOf[js.Function0[Unit]]
         )
       }
 
@@ -950,7 +1009,7 @@ object ElectronShellMain extends IOApp.Simple:
     private def destroyAllTorrents: IO[Unit] =
       sessions.get.flatMap(_.keys.toList.traverse_(destroyTorrentSession)) *>
         IO.async_[Unit] { callback =>
-          torrentClient.destroy(() => callback(Right(())))
+          torrentClient.destroy(js.Any.fromFunction0(() => callback(Right(()))).asInstanceOf[js.Function0[Unit]])
         }
 
     private def closeServer(server: Option[js.Dynamic]): IO[Unit] =
@@ -958,13 +1017,13 @@ object ElectronShellMain extends IOApp.Simple:
         case None => IO.unit
         case Some(value) =>
           IO.async_[Unit] { callback =>
-            value.close(() => callback(Right(())))
+            value.close(js.Any.fromFunction0(() => callback(Right(()))).asInstanceOf[js.Function0[Unit]])
           }
 
     private def destroyTorrent(torrent: js.Dynamic): IO[Unit] =
       IO.async_[Unit] { callback =>
         if js.isUndefined(torrent) || torrent == null then callback(Right(()))
-        else torrent.destroy(() => callback(Right(())))
+        else torrent.destroy(js.Any.fromFunction0(() => callback(Right(()))).asInstanceOf[js.Function0[Unit]])
       }
 
     private def inspectMediaJson(raw: String): IO[String] =
@@ -988,55 +1047,61 @@ object ElectronShellMain extends IOApp.Simple:
                 val output = new StringBuilder
                 child.stdout.on(
                   "data",
-                  ((chunk: js.Any) => output.append(chunk.toString)).asInstanceOf[js.Function1[js.Any, Unit]]
+                  js.Any
+                    .fromFunction1((chunk: js.Any) => output.append(chunk.toString))
+                    .asInstanceOf[js.Function1[js.Any, Unit]]
                 )
                 child.on(
                   "error",
-                  ((_: js.Any) => callback(Right(None))).asInstanceOf[js.Function1[js.Any, Unit]]
+                  js.Any
+                    .fromFunction1((_: js.Any) => callback(Right(None)))
+                    .asInstanceOf[js.Function1[js.Any, Unit]]
                 )
                 child.on(
                   "close",
-                  ((code: Int) =>
-                    if code != 0 || output.isEmpty then callback(Right(None))
-                    else
-                      val parsed = js.JSON.parse(output.toString).asInstanceOf[js.Dynamic]
-                      val streams =
-                        parsed
-                          .selectDynamic("streams")
-                          .asInstanceOf[js.UndefOr[js.Array[js.Dynamic]]]
-                          .toOption
-                          .map(_.toList)
-                          .getOrElse(Nil)
-                          .map { stream =>
-                            MediaStream(
-                              index = optInt(stream, "index").getOrElse(0),
-                              codecType = optString(stream, "codec_type"),
-                              codecName = optString(stream, "codec_name"),
-                              width = optInt(stream, "width"),
-                              height = optInt(stream, "height"),
-                              channels = optInt(stream, "channels"),
-                              language = optDynamic(stream, "tags").flatMap(tags => optString(tags, "language")),
-                              title = optDynamic(stream, "tags").flatMap(tags => optString(tags, "title"))
-                            )
-                          }
+                  js.Any
+                    .fromFunction1((code: Int) =>
+                      if code != 0 || output.isEmpty then callback(Right(None))
+                      else
+                        val parsed = js.JSON.parse(output.toString).asInstanceOf[js.Dynamic]
+                        val streams =
+                          parsed
+                            .selectDynamic("streams")
+                            .asInstanceOf[js.UndefOr[js.Array[js.Dynamic]]]
+                            .toOption
+                            .map(_.toList)
+                            .getOrElse(Nil)
+                            .map { stream =>
+                              MediaStream(
+                                index = optInt(stream, "index").getOrElse(0),
+                                codecType = optString(stream, "codec_type"),
+                                codecName = optString(stream, "codec_name"),
+                                width = optInt(stream, "width"),
+                                height = optInt(stream, "height"),
+                                channels = optInt(stream, "channels"),
+                                language = optDynamic(stream, "tags").flatMap(tags => optString(tags, "language")),
+                                title = optDynamic(stream, "tags").flatMap(tags => optString(tags, "title"))
+                              )
+                            }
 
-                      callback(
-                        Right(
-                          Some(
-                            MediaProbe(
-                              duration =
-                                optDynamic(parsed, "format")
-                                  .flatMap(format => optString(format, "duration"))
-                                  .flatMap(_.toDoubleOption)
-                                  .getOrElse(0d),
-                              formatName = optDynamic(parsed, "format").flatMap(format => optString(format, "format_name")),
-                              streams = streams,
-                              tags = Map.empty
+                        callback(
+                          Right(
+                            Some(
+                              MediaProbe(
+                                duration =
+                                  optDynamic(parsed, "format")
+                                    .flatMap(format => optString(format, "duration"))
+                                    .flatMap(_.toDoubleOption)
+                                    .getOrElse(0d),
+                                formatName = optDynamic(parsed, "format").flatMap(format => optString(format, "format_name")),
+                                streams = streams,
+                                tags = Map.empty
+                              )
                             )
                           )
                         )
-                      )
-                  ).asInstanceOf[js.Function1[Int, Unit]]
+                    )
+                    .asInstanceOf[js.Function1[Int, Unit]]
                 )
               }
 

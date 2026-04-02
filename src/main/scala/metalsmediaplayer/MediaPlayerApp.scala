@@ -101,8 +101,17 @@ object MediaPlayerApp extends IOWebApp:
         state.update(_.copy(chromeVisible = true, lastInteractionAt = now))
       }
 
-    def toggleUrlModal(open: Boolean): IO[Unit] =
+    private def setUrlModal(open: Boolean): IO[Unit] =
       state.update(_.copy(urlModalOpen = open, menuOpen = None, chromeVisible = true))
+
+    def openUrlModal: IO[Unit] =
+      noteInteraction *> setUrlModal(true)
+
+    def closeUrlModal: IO[Unit] =
+      noteInteraction *> setUrlModal(false)
+
+    def toggleUrlModal(open: Boolean): IO[Unit] =
+      if open then openUrlModal else closeUrlModal
 
     def setUrlDraft(value: String): IO[Unit] =
       state.update(_.copy(urlDraft = value))
@@ -309,7 +318,7 @@ object MediaPlayerApp extends IOWebApp:
           case "command" =>
             event.name match
               case Some(ShellCommands.OpenFiles) => openMediaFiles
-              case Some(ShellCommands.OpenUrl) => toggleUrlModal(true)
+              case Some(ShellCommands.OpenUrl) => openUrlModal
               case Some(ShellCommands.OpenSubtitle) => openSubtitleDialog
               case Some(ShellCommands.GoHome) => goHome
               case Some(ShellCommands.TogglePlayback) => togglePlayPause
@@ -540,18 +549,10 @@ object MediaPlayerApp extends IOWebApp:
         onMouseMove --> (_.evalMap(_ => controller.noteInteraction).drain),
         onMouseDown --> (_.evalMap(_ => controller.noteInteraction *> controller.closeMenus).drain),
         titleBar(state, controller),
-        children <-- state.map { current =>
-          List(
-            if current.screen == Screen.Player then playerView(state, controller)
-            else homeView(state, controller)
-          )
-        },
-        children <-- state.map { current =>
-          current.notice.toList.map(noticeView)
-        },
-        children <-- state.map { current =>
-          if current.urlModalOpen then List(urlModal(state, controller)) else Nil
-        }
+        homeView(state, controller),
+        playerView(state, controller),
+        noticeView(state),
+        urlModal(state, controller)
       )
     yield root.asInstanceOf[HtmlElement[IO]]
 
@@ -574,7 +575,7 @@ object MediaPlayerApp extends IOWebApp:
         div(
           cls := "titlebar-group toolbar-actions",
           button(cls := "ghost-button", "Open Files", onClick(controller.openMediaFiles)),
-          button(cls := "ghost-button", "Open URL", onClick(controller.toggleUrlModal(true))),
+          button(cls := "ghost-button", "Open URL", onClick(controller.openUrlModal)),
           button(cls := "ghost-button", "Add Subtitle", onClick(controller.openSubtitleDialog)),
           span(
             cls := "status-pill",
@@ -588,6 +589,7 @@ object MediaPlayerApp extends IOWebApp:
 
   private def homeView(state: SignallingRef[IO, AppState], controller: Controller) =
     div(
+      hidden <-- state.map(_.screen != Screen.Home),
       cls := "main-grid",
       div(
         cls := "home-columns",
@@ -619,7 +621,7 @@ object MediaPlayerApp extends IOWebApp:
       div(
         cls := "hero-actions",
         button(cls := "primary-button", "Browse Media", onClick(controller.openMediaFiles)),
-        button(cls := "ghost-button", "Paste a URL", onClick(controller.toggleUrlModal(true)))
+        button(cls := "ghost-button", "Paste a URL", onClick(controller.openUrlModal))
       ),
       div(
         cls <-- state.map(current => List("dropzone", if current.dropActive then "active" else "").filter(_.nonEmpty)),
@@ -691,6 +693,7 @@ object MediaPlayerApp extends IOWebApp:
 
   private def playerView(state: SignallingRef[IO, AppState], controller: Controller) =
     div(
+      hidden <-- state.map(_.screen != Screen.Player),
       idAttr := playerShellId,
       cls := "player-shell",
       div(
@@ -850,19 +853,20 @@ object MediaPlayerApp extends IOWebApp:
       }
     )
 
-  private def noticeView(notice: Notice) =
+  private def noticeView(state: SignallingRef[IO, AppState]) =
     div(
+      hidden <-- state.map(_.notice.isEmpty),
       cls := "toast-stack",
       div(
         cls := "toast",
-        strong(notice.title),
-        span(notice.message)
+        strong(state.map(_.notice.map(_.title).getOrElse(""))),
+        span(state.map(_.notice.map(_.message).getOrElse("")))
       )
     )
 
   private def urlModal(state: SignallingRef[IO, AppState], controller: Controller) =
     div(
-      cls := "modal-shell",
+      cls <-- state.map(current => List("modal-shell", if current.urlModalOpen then "visible" else "hidden")),
       div(
         cls := "modal-card",
         h2("Open URL"),
@@ -876,7 +880,7 @@ object MediaPlayerApp extends IOWebApp:
         },
         div(
           cls := "modal-actions",
-          button(cls := "ghost-button", "Cancel", onClick(controller.toggleUrlModal(false))),
+          button(cls := "ghost-button", "Cancel", onClick(controller.closeUrlModal)),
           button(cls := "primary-button", "Open", onClick(controller.submitUrl))
         )
       )

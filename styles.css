@@ -573,6 +573,19 @@ textarea:focus {
   padding: 26px;
   background: rgba(3, 5, 10, 0.62);
   backdrop-filter: blur(10px);
+  transition: opacity 180ms ease, visibility 180ms ease;
+}
+
+.modal-shell.visible {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+.modal-shell.hidden {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 
 .modal-card {
