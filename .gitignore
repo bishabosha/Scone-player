@@ -1,0 +1,6 @@
+node_modules/
+.cellar/
+.bloop/
+target/
+electron/generated/
+dist/

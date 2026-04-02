@@ -1,0 +1,51 @@
+{
+  "name": "metals-media-player",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Desktop media player built with Electron, Scala.js, Cats Effect, Calico, and Vite.",
+  "main": "electron/main.mjs",
+  "scripts": {
+    "dev:prepare": "sbt fastLinkAll",
+    "dev:scalajs": "sbt ~fastLinkAll",
+    "dev:vite": "vite",
+    "dev:electron": "wait-on tcp:127.0.0.1:5173 file:electron/generated/dev/shell/main.js file:electron/generated/dev/preload/main.js file:target/scala-3.3.3/metals-media-player-fastopt/main.js && electron electron/main.mjs",
+    "dev": "npm run dev:prepare && concurrently -k -n sbt,vite,electron -c blue,green,yellow \"npm:dev:scalajs\" \"npm:dev:vite\" \"npm:dev:electron\"",
+    "build": "sbt fullLinkAll && vite build",
+    "start": "npm run dev",
+    "dist": "npm run build && electron-builder"
+  },
+  "dependencies": {
+    "ffprobe-static": "^3.1.0",
+    "hls.js": "^1.5.17",
+    "mime-types": "^2.1.35",
+    "webtorrent": "^2.5.17",
+    "youtube-dl-exec": "^3.0.25"
+  },
+  "devDependencies": {
+    "@scala-js/vite-plugin-scalajs": "^1.0.0",
+    "concurrently": "^9.1.2",
+    "electron": "^31.7.7",
+    "electron-builder": "^25.1.8",
+    "vite": "^5.4.11",
+    "wait-on": "^8.0.1"
+  },
+  "build": {
+    "appId": "dev.scone.metals-media-player",
+    "productName": "Metals Media Player",
+    "directories": {
+      "buildResources": "public"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "mac": {
+      "category": "public.app-category.video"
+    },
+    "linux": {
+      "category": "AudioVideo"
+    }
+  }
+}
