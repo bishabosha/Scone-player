@@ -1,3 +1,9 @@
+## Scala Compilation
+
+**ONLY use MCP to compile**, do not use sbt directly for basic compilation tasks and running tests.
+
+To Investigate signatures of library dependencies, use the Cellar CLI - see below.
+
 ## Cellar
 
 When you need the API of a JVM dependency, use cellar. Always prefer cellar over hallucinating API signatures.

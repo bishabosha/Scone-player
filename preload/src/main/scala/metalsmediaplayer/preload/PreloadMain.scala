@@ -25,8 +25,34 @@ object PreloadMain:
     closeTorrentSession = js.Any.fromFunction1((sessionId: String) =>
       ElectronModule.ipcRenderer.invoke("torrent:close-session", sessionId)),
     inspect = js.Any.fromFunction1((itemJson: String) => ElectronModule.ipcRenderer.invoke("media:inspect", itemJson)),
+    debugLogPath = js.Any.fromFunction0(() => ElectronModule.ipcRenderer.invoke("app:debug-log-path")),
+    appendDebugLog = js.Any.fromFunction1((text: String) => ElectronModule.ipcRenderer.invoke("app:append-debug-log", text)),
+    copyText = js.Any.fromFunction1((text: String) => ElectronModule.ipcRenderer.invoke("app:copy-text", text)),
     setPlaybackState = js.Any.fromFunction1((payloadJson: String) =>
       ElectronModule.ipcRenderer.invoke("playback:set-state", payloadJson)),
+    setPlayerVisible = js.Any.fromFunction1((visible: Boolean) =>
+      ElectronModule.ipcRenderer.invoke("player:set-visible", visible)),
+    loadPlayerItem = js.Any.fromFunction1((itemJson: String) =>
+      ElectronModule.ipcRenderer.invoke("player:load-item", itemJson)),
+    playerPlay = js.Any.fromFunction0(() => ElectronModule.ipcRenderer.invoke("player:play")),
+    playerPause = js.Any.fromFunction0(() => ElectronModule.ipcRenderer.invoke("player:pause")),
+    playerSeekRelative = js.Any.fromFunction1((deltaSeconds: Double) =>
+      ElectronModule.ipcRenderer.invoke("player:seek-relative", deltaSeconds)),
+    playerSetTime = js.Any.fromFunction1((seconds: Double) =>
+      ElectronModule.ipcRenderer.invoke("player:set-time", seconds)),
+    playerSetVolume = js.Any.fromFunction1((volume: Double) =>
+      ElectronModule.ipcRenderer.invoke("player:set-volume", volume)),
+    playerSetMuted = js.Any.fromFunction1((muted: Boolean) =>
+      ElectronModule.ipcRenderer.invoke("player:set-muted", muted)),
+    playerSelectAudio = js.Any.fromFunction1((trackId: String) =>
+      ElectronModule.ipcRenderer.invoke("player:select-audio", trackId)),
+    playerSelectSubtitle = js.Any.fromFunction1((trackId: String) =>
+      ElectronModule.ipcRenderer.invoke("player:select-subtitle", trackId)),
+    playerAddSubtitle = js.Any.fromFunction1((candidateJson: String) =>
+      ElectronModule.ipcRenderer.invoke("player:add-subtitle", candidateJson)),
+    playerSnapshot = js.Any.fromFunction1((includeTracks: Boolean) =>
+      ElectronModule.ipcRenderer.invoke("player:snapshot", includeTracks)),
+    toggleFullscreen = js.Any.fromFunction0(() => ElectronModule.ipcRenderer.invoke("window:toggle-fullscreen")),
     onEvent = js.Any.fromFunction1((callback: js.Function1[String, Unit]) =>
       val handler = js.Any.fromFunction2((_: js.Any, payload: String) => callback(payload))
         .asInstanceOf[js.Function2[js.Any, String, Unit]]

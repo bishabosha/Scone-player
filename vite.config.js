@@ -2,11 +2,11 @@ import { fileURLToPath, URL } from "node:url";
 import { defineConfig } from "vite";
 
 const fastOptMain = fileURLToPath(
-  new URL("./target/scala-3.3.3/metals-media-player-fastopt/main.js", import.meta.url)
+  new URL("./target/scala-3.8.2/metals-media-player-fastopt/main.js", import.meta.url)
 );
 
 const fullOptMain = fileURLToPath(
-  new URL("./target/scala-3.3.3/metals-media-player-opt/main.js", import.meta.url)
+  new URL("./target/scala-3.8.2/metals-media-player-opt/main.js", import.meta.url)
 );
 
 export default defineConfig(({ command }) => ({

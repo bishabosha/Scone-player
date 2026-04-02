@@ -41,6 +41,14 @@ object ResolveResponse:
   given Encoder[ResolveResponse] = deriveEncoder
   given Decoder[ResolveResponse] = deriveDecoder
 
+final case class ProgressSpan(
+    start: Double,
+    end: Double
+)
+object ProgressSpan:
+  given Encoder[ProgressSpan] = deriveEncoder
+  given Decoder[ProgressSpan] = deriveDecoder
+
 final case class TorrentStatus(
     kind: String = "torrent",
     phase: String,
@@ -50,6 +58,7 @@ final case class TorrentStatus(
     currentFileName: Option[String],
     progress: Double,
     currentFileProgress: Double,
+    availableRanges: List[ProgressSpan],
     downloadSpeed: Double,
     uploadSpeed: Double,
     peers: Int,

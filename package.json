@@ -6,16 +6,18 @@
   "description": "Desktop media player built with Electron, Scala.js, Cats Effect, Calico, and Vite.",
   "main": "electron/main.mjs",
   "scripts": {
-    "dev:prepare": "sbt fastLinkAll",
-    "dev:scalajs": "sbt ~fastLinkAll",
+    "native:build": "PYTHON=/usr/bin/python3 ~/.nvm/versions/node/v18.20.4/bin/node ./node_modules/node-gyp/bin/node-gyp.js rebuild --nodedir=/Users/jamie/Library/Caches/node-gyp/18.20.4 --devdir=/tmp/node-gyp --directory electron/native && codesign --force --sign - electron/native/build/Release/backend_player.node",
+    "dev:prepare": "npm run native:build && sbt --client fastLinkAll",
+    "dev:scalajs": "sbt --client ~fastLinkAll",
     "dev:vite": "vite",
-    "dev:electron": "wait-on tcp:127.0.0.1:5173 file:electron/generated/dev/shell/main.js file:electron/generated/dev/preload/main.js file:target/scala-3.3.3/metals-media-player-fastopt/main.js && electron electron/main.mjs",
+    "dev:electron": "wait-on tcp:127.0.0.1:5173 file:electron/generated/dev/shell/main.js file:electron/generated/dev/preload/main.js file:electron/native/build/Release/backend_player.node file:target/scala-3.8.2/metals-media-player-fastopt/main.js && electron electron/main.mjs",
     "dev": "npm run dev:prepare && concurrently -k -n sbt,vite,electron -c blue,green,yellow \"npm:dev:scalajs\" \"npm:dev:vite\" \"npm:dev:electron\"",
-    "build": "sbt fullLinkAll && vite build",
+    "build": "npm run native:build && sbt --client fullLinkAll && vite build",
     "start": "npm run dev",
     "dist": "npm run build && electron-builder"
   },
   "dependencies": {
+    "removed-package": "^5.3.0",
     "ffprobe-static": "^3.1.0",
     "hls.js": "^1.5.17",
     "mime-types": "^2.1.35",

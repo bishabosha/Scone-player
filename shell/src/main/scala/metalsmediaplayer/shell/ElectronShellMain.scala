@@ -7,6 +7,7 @@ import cats.syntax.all.*
 import io.circe.Decoder
 import metalsmediaplayer.shared.*
 
+import scala.concurrent.duration.DurationInt
 import scala.scalajs.js
 import scala.scalajs.js.JSConverters.*
 import scala.scalajs.js.annotation.JSImport
@@ -17,6 +18,7 @@ object ElectronModule extends js.Object:
   val app: js.Dynamic = js.native
   val BrowserWindow: js.Dynamic = js.native
   val Menu: js.Dynamic = js.native
+  val clipboard: js.Dynamic = js.native
   val dialog: js.Dynamic = js.native
   val ipcMain: js.Dynamic = js.native
   val powerSaveBlocker: js.Dynamic = js.native
@@ -38,6 +40,10 @@ object FFProbeStatic extends js.Object:
   val path: js.UndefOr[String] = js.native
 
 @js.native
+@JSImport("removed-package", JSImport.Default)
+object FFmpegStatic extends js.Any
+
+@js.native
 @JSImport("mime-types", JSImport.Namespace)
 object MimeModule extends js.Object:
   def lookup(name: String): js.Any = js.native
@@ -56,8 +62,16 @@ object NodePathModule extends js.Object
 object FsPromisesModule extends js.Object
 
 @js.native
+@JSImport("node:fs", JSImport.Namespace)
+object FsModule extends js.Object
+
+@js.native
 @JSImport("node:http", JSImport.Namespace)
 object HttpModule extends js.Object
+
+@js.native
+@JSImport("node:os", JSImport.Namespace)
+object OsModule extends js.Object
 
 @js.native
 @JSImport("node:child_process", JSImport.Namespace)
@@ -74,13 +88,28 @@ final case class TorrentSession(
     var baseUrl: Option[String],
     var activeFileIndex: Int,
     var playableItems: List[SourceItem],
-    var status: TorrentStatus
+    var status: TorrentStatus,
+    var lastStatusEmitAt: Long,
+    var cachedAvailableRanges: List[ProgressSpan],
+    var lastAvailableRangesAt: Long,
+    var availableRangesFileIndex: Int
+)
+
+final case class CompatibilitySession(
+    sessionId: String,
+    sourcePath: String,
+    tempDir: String,
+    outputPath: String,
+    process: js.Dynamic,
+    stderr: StringBuilder
 )
 
 object ElectronShellMain extends IOApp.Simple:
   private val pathModule = NodePathModule.asInstanceOf[js.Dynamic]
   private val fsPromises = FsPromisesModule.asInstanceOf[js.Dynamic]
+  private val fsModule = FsModule.asInstanceOf[js.Dynamic]
   private val httpModule = HttpModule.asInstanceOf[js.Dynamic]
+  private val osModule = OsModule.asInstanceOf[js.Dynamic]
   private val childProcessModule = ChildProcessModule.asInstanceOf[js.Dynamic]
   private val urlModule = UrlModule.asInstanceOf[js.Dynamic]
 
@@ -107,24 +136,37 @@ object ElectronShellMain extends IOApp.Simple:
   private val hlsExtensions = Set(".m3u8")
   private val torrentExtensions = Set(".torrent")
   private val bonusHints = List("sample", "trailer", "extras", "featurette", "behind", "preview")
+  private val browserFriendlyVideoCodecs = Set("av1", "h264", "hevc", "vp8", "vp9")
+  private val browserFriendlyAudioCodecs = Set("aac", "alac", "flac", "mp3", "opus", "pcm_s16le", "pcm_s24le", "vorbis")
 
   private def promiseToIO[A](promise: js.Promise[A]): IO[A] =
     IO.fromFuture(IO(promise.toFuture))
 
   private def optString(dynamic: js.Dynamic, field: String): Option[String] =
-    dynamic.selectDynamic(field).asInstanceOf[js.UndefOr[String]].toOption
+    val raw = dynamic.selectDynamic(field)
+    if js.isUndefined(raw) || raw == null then None
+    else Some(raw.asInstanceOf[String])
 
   private def optDouble(dynamic: js.Dynamic, field: String): Option[Double] =
-    dynamic.selectDynamic(field).asInstanceOf[js.UndefOr[Double]].toOption
+    val raw = dynamic.selectDynamic(field)
+    if js.isUndefined(raw) || raw == null then None
+    else Some(raw.asInstanceOf[Double])
 
   private def optInt(dynamic: js.Dynamic, field: String): Option[Int] =
-    dynamic.selectDynamic(field).asInstanceOf[js.UndefOr[Int]].toOption
+    val raw = dynamic.selectDynamic(field)
+    if js.isUndefined(raw) || raw == null then None
+    else Some(raw.asInstanceOf[Int])
 
   private def optDynamic(dynamic: js.Dynamic, field: String): Option[js.Dynamic] =
-    dynamic.selectDynamic(field).asInstanceOf[js.UndefOr[js.Dynamic]].toOption
+    val raw = dynamic.selectDynamic(field)
+    if js.isUndefined(raw) || raw == null then None
+    else Some(raw.asInstanceOf[js.Dynamic])
 
   private def nonBlank(value: String): Option[String] =
     Option(value).filter(_.nonEmpty)
+
+  private def clamp01(value: Double): Double =
+    value.max(0d).min(1d)
 
   private def newUrl(value: String, base: Option[String] = None): js.Dynamic =
     base match
@@ -150,11 +192,39 @@ object ElectronShellMain extends IOApp.Simple:
     if fourth.nonEmpty then pathModule.join(first, second, third, fourth).asInstanceOf[String]
     else pathModule.join(first, second, third).asInstanceOf[String]
 
-  private def pathToFileUrl(value: String): String =
-    urlModule.pathToFileURL(value).toString().asInstanceOf[String]
-
   private def fileUrlToPath(value: String): String =
     urlModule.fileURLToPath(value).asInstanceOf[String]
+
+  private def encodeUrlPathSegment(value: String): String =
+    js.Dynamic.global.encodeURIComponent(value).asInstanceOf[String]
+
+  private def decodeUrlPathSegment(value: String): String =
+    js.Dynamic.global.decodeURIComponent(value).asInstanceOf[String]
+
+  private def ffmpegPath: Option[String] =
+    FFmpegStatic.asInstanceOf[js.UndefOr[String]].toOption.filter(_.nonEmpty)
+
+  private def tmpDir: String =
+    osModule.tmpdir().asInstanceOf[String]
+
+  private def normalizeCodecName(value: Option[String]): String =
+    value.getOrElse("").trim.toLowerCase
+
+  private def isBrowserFriendlyVideoCodec(value: Option[String]): Boolean =
+    browserFriendlyVideoCodecs.contains(normalizeCodecName(value))
+
+  private def isBrowserFriendlyAudioCodec(value: Option[String]): Boolean =
+    browserFriendlyAudioCodecs.contains(normalizeCodecName(value))
+
+  private def needsCompatibilityTranscode(probe: MediaProbe): Boolean =
+    val hasSupportedVideo =
+      probe.streams.exists(stream => stream.codecType.contains("video") && isBrowserFriendlyVideoCodec(stream.codecName))
+    val hasUnsupportedAudio =
+      probe.streams.exists(stream => stream.codecType.contains("audio") && !isBrowserFriendlyAudioCodec(stream.codecName))
+
+    hasSupportedVideo && hasUnsupportedAudio
+
+  private val debugLogPath = "/tmp/metals-media-player-debug.log"
 
   private def defaultTorrentStatus(sessionId: String): TorrentStatus =
     TorrentStatus(
@@ -165,6 +235,7 @@ object ElectronShellMain extends IOApp.Simple:
       currentFileName = None,
       progress = 0,
       currentFileProgress = 0,
+      availableRanges = Nil,
       downloadSpeed = 0,
       uploadSpeed = 0,
       peers = 0,
@@ -195,34 +266,138 @@ object ElectronShellMain extends IOApp.Simple:
       isHls = isHls
     )
 
-  private def subtitleCandidateFromPath(value: String): SubtitleCandidate =
-    SubtitleCandidate(
-      id = RandomUUID(),
-      name = basename(value),
-      sourceUrl = pathToFileUrl(value),
-      kind = "external",
-      language = None
-    )
-
   private final class ShellRuntime(dispatcher: Dispatcher[IO]):
     private val app = ElectronModule.app
     private val ipcMain = ElectronModule.ipcMain
     private val dialog = ElectronModule.dialog
     private val menu = ElectronModule.Menu
     private val powerSaveBlocker = ElectronModule.powerSaveBlocker
+    private val nativePlayer = js.Dynamic.global.selectDynamic("__nativePlayer")
 
     private val rendererReady = Ref.unsafe[IO, Boolean](false)
     private val pendingLaunchInputs = Ref.unsafe[IO, List[String]](Nil)
     private val sessions = Ref.unsafe[IO, Map[String, TorrentSession]](Map.empty)
     private val powerBlockerId = Ref.unsafe[IO, Option[Int]](None)
+    private val localMediaToken = RandomUUID()
 
     private val torrentClient =
-      new WebTorrent(js.Dynamic.literal(dht = true, tracker = true, maxConns = 55))
+      // Disable native uTP on Electron/macOS here. The installed WebTorrent build
+      // loads `utp-native` by default, and that's the addon implicated in recent crashes.
+      new WebTorrent(js.Dynamic.literal(dht = true, tracker = true, utp = false, maxConns = 55))
 
     private var mainWindow: Option[js.Dynamic] = None
+    private var localMediaServer: Option[js.Dynamic] = None
+    private var localMediaBaseUrl: Option[String] = None
+    private var compatibilitySessions: Map[String, CompatibilitySession] = Map.empty
+    private var compatibilitySourceIndex: Map[String, String] = Map.empty
+
+    private def emptyPlaybackSnapshot: PlaybackSnapshot =
+      PlaybackSnapshot(
+        active = false,
+        currentTime = 0d,
+        duration = 0d,
+        paused = true,
+        muted = false,
+        volume = 1d,
+        seekable = false,
+        fullscreen = false,
+        ended = false,
+        buffered = 0d,
+        audioTracks = Nil,
+        subtitleTracks = List(TrackInfo("subtitle-off", "Subtitles Off", "subtitle", selected = true))
+      )
+
+    private def withMainWindow[A](label: String)(use: js.Dynamic => A): IO[A] =
+      IO.fromOption(mainWindow)(new RuntimeException(s"$label requires an open application window.")).map(use)
+
+    private def readTrackInfos(dynamic: js.Dynamic, field: String): List[TrackInfo] =
+      dynamic
+        .selectDynamic(field)
+        .asInstanceOf[js.UndefOr[js.Array[js.Dynamic]]]
+        .toOption
+        .map(_.toList.map { track =>
+          TrackInfo(
+            id = track.selectDynamic("id").asInstanceOf[String],
+            label = track.selectDynamic("label").asInstanceOf[String],
+            kind = track.selectDynamic("kind").asInstanceOf[String],
+            selected = track.selectDynamic("selected").asInstanceOf[Boolean]
+          )
+        })
+        .getOrElse(Nil)
+
+    private def decodePlaybackSnapshot(dynamic: js.Dynamic): PlaybackSnapshot =
+      PlaybackSnapshot(
+        active = dynamic.selectDynamic("active").asInstanceOf[Boolean],
+        currentTime = dynamic.selectDynamic("currentTime").asInstanceOf[Double],
+        duration = dynamic.selectDynamic("duration").asInstanceOf[Double],
+        paused = dynamic.selectDynamic("paused").asInstanceOf[Boolean],
+        muted = dynamic.selectDynamic("muted").asInstanceOf[Boolean],
+        volume = dynamic.selectDynamic("volume").asInstanceOf[Double],
+        seekable = dynamic.selectDynamic("seekable").asInstanceOf[Boolean],
+        fullscreen = dynamic.selectDynamic("fullscreen").asInstanceOf[Boolean],
+        ended = dynamic.selectDynamic("ended").asInstanceOf[Boolean],
+        buffered = dynamic.selectDynamic("buffered").asInstanceOf[Double],
+        audioTracks = readTrackInfos(dynamic, "audioTracks"),
+        subtitleTracks = readTrackInfos(dynamic, "subtitleTracks")
+      )
+
+    private def attachNativePlayer(window: js.Dynamic): IO[Unit] =
+      IO(nativePlayer.attachWindow(window)).void
+
+    private def disposeNativePlayer: IO[Unit] =
+      IO(nativePlayer.dispose()).void
+
+    private def setNativePlayerVisible(visible: Boolean): IO[Unit] =
+      withMainWindow("Setting native player visibility")(window => nativePlayer.setVisible(window, visible)).void
+
+    private def loadNativeItem(raw: String): IO[Unit] =
+      withMainWindow("Loading native media")(window => nativePlayer.loadItem(window, raw)).void
+
+    private def nativePlayerPlay: IO[Unit] =
+      IO(nativePlayer.play()).void
+
+    private def nativePlayerPause: IO[Unit] =
+      IO(nativePlayer.pause()).void
+
+    private def nativePlayerSeekRelative(deltaSeconds: Double): IO[Unit] =
+      IO(nativePlayer.seekRelative(deltaSeconds)).void
+
+    private def nativePlayerSetTime(seconds: Double): IO[Unit] =
+      IO(nativePlayer.setTime(seconds)).void
+
+    private def nativePlayerSetVolume(volume: Double): IO[Unit] =
+      IO(nativePlayer.setVolume(volume)).void
+
+    private def nativePlayerSetMuted(muted: Boolean): IO[Unit] =
+      IO(nativePlayer.setMuted(muted)).void
+
+    private def nativePlayerSelectAudio(trackId: String): IO[Unit] =
+      IO(nativePlayer.selectAudio(trackId)).void
+
+    private def nativePlayerSelectSubtitle(trackId: String): IO[Unit] =
+      IO(nativePlayer.selectSubtitle(trackId)).void
+
+    private def nativePlayerAddSubtitle(raw: String): IO[Unit] =
+      IO(nativePlayer.addSubtitle(raw)).void
+
+    private def nativePlayerSnapshot(includeTracks: Boolean): IO[PlaybackSnapshot] =
+      mainWindow match
+        case None => IO.pure(emptyPlaybackSnapshot)
+        case Some(window) =>
+          IO(decodePlaybackSnapshot(nativePlayer.snapshot(window, includeTracks).asInstanceOf[js.Dynamic]))
+
+    private def toggleWindowFullscreen: IO[Unit] =
+      IO {
+        mainWindow.foreach { window =>
+          val next = !window.isFullScreen().asInstanceOf[Boolean]
+          window.setFullScreen(next)
+        }
+      }
 
     def start: IO[Unit] =
       for
+        _ <- resetDebugLogFile
+        _ <- IO(app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required"))
         _ <- IO(registerSingleInstance())
         _ <- IO(registerAppEvents())
         _ <- IO(registerIpcHandlers())
@@ -268,7 +443,8 @@ object ElectronShellMain extends IOApp.Simple:
         height = 920,
         minWidth = 960,
         minHeight = 620,
-        backgroundColor = "#05070b",
+        backgroundColor = "#00000000",
+        transparent = true,
         autoHideMenuBar = true,
         titleBarStyle = (if js.Dynamic.global.process.platform.asInstanceOf[String] == "darwin" then "hiddenInset" else "hidden"),
         titleBarOverlay =
@@ -293,11 +469,12 @@ object ElectronShellMain extends IOApp.Simple:
           js.Any
             .fromFunction0(() =>
               mainWindow = None
+              nativePlayer.dispose()
               dispatcher.unsafeRunAndForget(rendererReady.set(false))
             )
             .asInstanceOf[js.Function0[Unit]]
         )
-      } *> loadRenderer(window)
+      } *> attachNativePlayer(window).attempt.void *> loadRenderer(window)
 
     private def createApplicationMenu(): Unit =
       val template = js.Array[js.Any]()
@@ -418,6 +595,9 @@ object ElectronShellMain extends IOApp.Simple:
           .fromFunction0(() =>
             dispatcher.unsafeRunAndForget(
               updatePowerSaveBlocker(PlaybackPowerState(playing = false, paused = true)) *>
+                disposeNativePlayer *>
+                closeCompatibilitySessions *>
+                closeLocalMediaServer *>
                 destroyAllTorrents
             )
           )
@@ -444,10 +624,26 @@ object ElectronShellMain extends IOApp.Simple:
         ).map(value => JsonSupport.toJson(value))
       )
       handle1[String]("torrent:close-session")(destroyTorrentSession(_).as("null"))
+      handle0("app:debug-log-path")(IO.pure(debugLogPath))
+      handle1[String]("app:append-debug-log")(appendDebugLog(_).as("true"))
+      handle1[String]("app:copy-text")(copyText(_).as("true"))
       handle1[String]("media:inspect")(inspectMediaJson)
       handle1[String]("playback:set-state")(raw =>
         decodeIO[PlaybackPowerState](raw).flatMap(updatePowerSaveBlocker).as("true")
       )
+      handle1[Boolean]("player:set-visible")(visible => setNativePlayerVisible(visible).as("true"))
+      handle1[String]("player:load-item")(raw => loadNativeItem(raw).as("true"))
+      handle0("player:play")(nativePlayerPlay.as("true"))
+      handle0("player:pause")(nativePlayerPause.as("true"))
+      handle1[Double]("player:seek-relative")(deltaSeconds => nativePlayerSeekRelative(deltaSeconds).as("true"))
+      handle1[Double]("player:set-time")(seconds => nativePlayerSetTime(seconds).as("true"))
+      handle1[Double]("player:set-volume")(volume => nativePlayerSetVolume(volume).as("true"))
+      handle1[Boolean]("player:set-muted")(muted => nativePlayerSetMuted(muted).as("true"))
+      handle1[String]("player:select-audio")(trackId => nativePlayerSelectAudio(trackId).as("true"))
+      handle1[String]("player:select-subtitle")(trackId => nativePlayerSelectSubtitle(trackId).as("true"))
+      handle1[String]("player:add-subtitle")(raw => nativePlayerAddSubtitle(raw).as("true"))
+      handle1[Boolean]("player:snapshot")(includeTracks => nativePlayerSnapshot(includeTracks).map(JsonSupport.toJson))
+      handle0("window:toggle-fullscreen")(toggleWindowFullscreen.as("true"))
 
     private def handle0(channel: String)(effect: => IO[String]): Unit =
       ipcMain.handle(
@@ -476,22 +672,35 @@ object ElectronShellMain extends IOApp.Simple:
     private def sendShellCommand(name: String): IO[Unit] =
       sendRendererEvent(ShellEventEnvelope(`type` = "command", name = Some(name)))
 
+    private def copyText(value: String): IO[Unit] =
+      IO(ElectronModule.clipboard.writeText(value)).void
+
+    private def resetDebugLogFile: IO[Unit] =
+      promiseToIO(fsPromises.writeFile(debugLogPath, "", "utf8").asInstanceOf[js.Promise[js.Any]]).void
+
+    private def appendDebugLog(value: String): IO[Unit] =
+      promiseToIO(fsPromises.appendFile(debugLogPath, s"$value\n", "utf8").asInstanceOf[js.Promise[js.Any]]).void
+
+    private def dispatchResolvedInputs(inputs: List[String], prepMessage: Option[String]): IO[Unit] =
+      prepMessage.traverse_(message =>
+        sendRendererEvent(ShellEventEnvelope(`type` = "notice", name = Some("Preparing Media"), message = Some(message)))
+      ) *> resolveMany(inputs).flatMap { response =>
+        sendRendererEvent(
+          ShellEventEnvelope(
+            `type` = "launch-items",
+            items = Some(response.items),
+            errors = Some(response.errors)
+          )
+        )
+      }
+
     private def dispatchOrQueueInputs(inputs: List[String]): IO[Unit] =
       val clean = inputs.map(_.trim).filter(_.nonEmpty)
       if clean.isEmpty then IO.unit
       else
         rendererReady.get.flatMap {
           case false => pendingLaunchInputs.update(_ ++ clean)
-          case true =>
-            resolveMany(clean).flatMap { response =>
-              sendRendererEvent(
-                ShellEventEnvelope(
-                  `type` = "launch-items",
-                  items = Some(response.items),
-                  errors = Some(response.errors)
-                )
-              )
-            }
+          case true => dispatchResolvedInputs(clean, None)
         }
 
     private def openMediaDialog: IO[ResolveResponse] =
@@ -540,14 +749,14 @@ object ElectronShellMain extends IOApp.Simple:
         )
       )
 
-      promiseToIO(dialog.showOpenDialog(mainWindow.orNull, options).asInstanceOf[js.Promise[js.Dynamic]]).map {
+      promiseToIO(dialog.showOpenDialog(mainWindow.orNull, options).asInstanceOf[js.Promise[js.Dynamic]]).flatMap {
         result =>
-          if result.canceled.asInstanceOf[Boolean] then None
+          if result.canceled.asInstanceOf[Boolean] then IO.pure(None)
           else
             result.filePaths
               .asInstanceOf[js.Array[String]]
               .headOption
-              .map(subtitleCandidateFromPath)
+              .traverse(localSubtitleCandidate)
       }
 
     private def resolveMany(inputs: List[String]): IO[ResolveResponse] =
@@ -590,19 +799,16 @@ object ElectronShellMain extends IOApp.Simple:
     private def resolveLocalPath(value: String): IO[ResolveResponse] =
       stat(value).flatMap {
         case None => IO.pure(ResolveResponse(Nil, List(s"Couldn't find $value")))
-        case Some(entry) if entry.selectDynamic("isDirectory").asInstanceOf[js.Function0[Boolean]].apply() =>
+        case Some(entry) if isDirectory(entry) =>
           IO.pure(ResolveResponse(Nil, List(s"Ignored folder $value")))
         case Some(_) =>
           val ext = lowerExt(value)
           if torrentExtensions.contains(ext) then openTorrent(value)
           else if playlistExtensions.contains(ext) then resolveLocalPlaylist(value)
           else if hlsExtensions.contains(ext) then
-            IO.pure(
-              ResolveResponse(
-                List(directItem(basename(value), pathToFileUrl(value), "local-hls", path = Some(value), isHls = true)),
-                Nil
-              )
-            )
+            localDirectItem(basename(value), value, "local-hls", isHls = true).map { item =>
+              ResolveResponse(List(item), Nil)
+            }
           else if subtitleExtensions.contains(ext) then
             IO.pure(
               ResolveResponse(
@@ -611,12 +817,9 @@ object ElectronShellMain extends IOApp.Simple:
               )
             )
           else
-            IO.pure(
-              ResolveResponse(
-                List(directItem(basename(value), pathToFileUrl(value), "local", path = Some(value))),
-                Nil
-              )
-            )
+            resolveLocalPlayableItem(value).map { item =>
+              ResolveResponse(List(item), Nil)
+            }
       }
 
     private def resolveLocalPlaylist(value: String): IO[ResolveResponse] =
@@ -647,7 +850,22 @@ object ElectronShellMain extends IOApp.Simple:
       value.startsWith("http://") || value.startsWith("https://") || value.startsWith("file:") || value.startsWith("magnet:?")
 
     private def stat(value: String): IO[Option[js.Dynamic]] =
-      promiseToIO(fsPromises.stat(value).asInstanceOf[js.Promise[js.Dynamic]]).attempt.map(_.toOption)
+      IO.async_[Option[js.Dynamic]] { callback =>
+        fsModule.stat(
+          value,
+          js.Any
+            .fromFunction2((error: js.Any, stats: js.Dynamic) =>
+              if js.isUndefined(error) || error == null then
+                if js.isUndefined(stats) || stats == null then callback(Right(None))
+                else callback(Right(Some(stats)))
+              else callback(Right(None))
+            )
+            .asInstanceOf[js.Function2[js.Any, js.Dynamic, Unit]]
+        )
+      }
+
+    private def isDirectory(entry: js.Dynamic): Boolean =
+      entry.selectDynamic("isDirectory").asInstanceOf[js.Dynamic].call(entry).asInstanceOf[Boolean]
 
     private def readTextFile(value: String): IO[String] =
       promiseToIO(fsPromises.readFile(value, "utf8").asInstanceOf[js.Promise[String]])
@@ -754,7 +972,11 @@ object ElectronShellMain extends IOApp.Simple:
           baseUrl = None,
           activeFileIndex = 0,
           playableItems = Nil,
-          status = defaultTorrentStatus(sessionId)
+          status = defaultTorrentStatus(sessionId),
+          lastStatusEmitAt = 0L,
+          cachedAvailableRanges = Nil,
+          lastAvailableRangesAt = 0L,
+          availableRangesFileIndex = -1
         )
 
         dispatcher.unsafeRunAndForget(sessions.update(_ + (sessionId -> session)) *> emitTorrentStatus(session))
@@ -775,7 +997,9 @@ object ElectronShellMain extends IOApp.Simple:
           "download",
           js.Any
             .fromFunction1((_: js.Any) =>
-              dispatcher.unsafeRunAndForget(refreshTorrentStatus(session, "downloading", "Downloading and streaming."))
+              dispatcher.unsafeRunAndForget(
+                refreshTorrentStatus(session, "downloading", "Downloading and streaming.", minimumEmitGapMillis = 600L)
+              )
             )
             .asInstanceOf[js.Function1[js.Any, Unit]]
         )
@@ -783,7 +1007,9 @@ object ElectronShellMain extends IOApp.Simple:
           "upload",
           js.Any
             .fromFunction1((_: js.Any) =>
-              dispatcher.unsafeRunAndForget(refreshTorrentStatus(session, "downloading", "Downloading and streaming."))
+              dispatcher.unsafeRunAndForget(
+                refreshTorrentStatus(session, "downloading", "Downloading and streaming.", minimumEmitGapMillis = 600L)
+              )
             )
             .asInstanceOf[js.Function1[js.Any, Unit]]
         )
@@ -865,9 +1091,121 @@ object ElectronShellMain extends IOApp.Simple:
             )
           }
 
-          refreshTorrentStatus(session, "ready", s"Ready to play ${optString(session.torrent, "name").getOrElse("torrent")}.")
+          prioritizeTorrentFile(session, defaultFileIndex) *>
+            refreshTorrentStatus(session, "ready", s"Ready to play ${optString(session.torrent, "name").getOrElse("torrent")}.")
             .as(ResolveResponse(session.playableItems, Nil))
       }
+
+    private def prioritizeTorrentFile(session: TorrentSession, fileIndex: Int): IO[Unit] =
+      IO {
+        val files = session.torrent.selectDynamic("files").asInstanceOf[js.Array[js.Dynamic]]
+        files.zipWithIndex.foreach { case (file, index) =>
+          val deselect = file.selectDynamic("deselect")
+          if index != fileIndex && !js.isUndefined(deselect) && deselect != null then
+            deselect.call(file)
+        }
+
+        if fileIndex >= 0 && fileIndex < files.length then
+          val file = files(fileIndex)
+          val select = file.selectDynamic("select")
+          if !js.isUndefined(select) && select != null then select.call(file, 50)
+      }
+
+    private def torrentBitfieldHas(bitfield: js.Dynamic, pieceIndex: Int): Boolean =
+      val get = bitfield.selectDynamic("get")
+      !js.isUndefined(get) && get != null && get.call(bitfield, pieceIndex).asInstanceOf[Boolean]
+
+    private def torrentPieceLength(torrent: js.Dynamic, pieceIndex: Int): Double =
+      val defaultPieceLength = optDouble(torrent, "pieceLength").getOrElse(0d)
+      val lastPieceLength = optDouble(torrent, "lastPieceLength").getOrElse(defaultPieceLength)
+      val pieceCount = torrent.selectDynamic("pieces").asInstanceOf[js.Array[js.Dynamic]].length
+      if pieceIndex == pieceCount - 1 then lastPieceLength else defaultPieceLength
+
+    private def mergeProgressSpan(
+        current: Option[(Double, Double)],
+        next: (Double, Double),
+        acc: List[ProgressSpan]
+    ): (Option[(Double, Double)], List[ProgressSpan]) =
+      current match
+        case Some((lastStart, lastEnd)) if next._1 <= lastEnd + 0.0005d =>
+          (Some((lastStart, math.max(lastEnd, next._2))), acc)
+        case Some((lastStart, lastEnd)) =>
+          (Some(next), ProgressSpan(lastStart, lastEnd) :: acc)
+        case None =>
+          (Some(next), acc)
+
+    private def finalizeProgressSpans(
+        current: Option[(Double, Double)],
+        acc: List[ProgressSpan]
+    ): List[ProgressSpan] =
+      current match
+        case Some((start, end)) => (ProgressSpan(start, end) :: acc).reverse
+        case None => acc.reverse
+
+    private def torrentAvailableRanges(session: TorrentSession): IO[List[ProgressSpan]] =
+      val files = session.torrent.selectDynamic("files").asInstanceOf[js.Array[js.Dynamic]]
+      if session.activeFileIndex < 0 || session.activeFileIndex >= files.length then IO.pure(Nil)
+      else
+        val now = System.currentTimeMillis()
+        val cacheFresh =
+          session.availableRangesFileIndex == session.activeFileIndex &&
+            now - session.lastAvailableRangesAt < 1400L
+
+        if cacheFresh then IO.pure(session.cachedAvailableRanges)
+        else
+          optDynamic(session.torrent, "bitfield") match
+            case None => IO.pure(Nil)
+            case Some(bitfield) =>
+              val file = files(session.activeFileIndex)
+              val fileOffset = optDouble(file, "offset").getOrElse(0d)
+              val fileLength = optDouble(file, "length").getOrElse(0d)
+              val startPiece = optInt(file, "_startPiece").getOrElse(-1)
+              val endPiece = optInt(file, "_endPiece").getOrElse(-1)
+              val pieceLength = optDouble(session.torrent, "pieceLength").getOrElse(0d)
+
+              if fileLength <= 0d || startPiece < 0 || endPiece < startPiece || pieceLength <= 0d then IO.pure(Nil)
+              else
+                val batchSize = 320
+
+                def loop(
+                    nextPieceIndex: Int,
+                    currentRange: Option[(Double, Double)],
+                    acc: List[ProgressSpan]
+                ): IO[List[ProgressSpan]] =
+                  val batchEnd = math.min(endPiece, nextPieceIndex + batchSize - 1)
+                  var openRange = currentRange
+                  var ranges = acc
+                  var pieceIndex = nextPieceIndex
+
+                  while pieceIndex <= batchEnd do
+                    if torrentBitfieldHas(bitfield, pieceIndex) then
+                      val pieceStart = pieceIndex.toDouble * pieceLength
+                      val pieceEnd = pieceStart + torrentPieceLength(session.torrent, pieceIndex)
+                      val overlapStart = math.max(pieceStart, fileOffset)
+                      val overlapEnd = math.min(pieceEnd, fileOffset + fileLength)
+
+                      if overlapEnd > overlapStart then
+                        val normalized = (
+                          clamp01((overlapStart - fileOffset) / fileLength),
+                          clamp01((overlapEnd - fileOffset) / fileLength)
+                        )
+                        val merged = mergeProgressSpan(openRange, normalized, ranges)
+                        openRange = merged._1
+                        ranges = merged._2
+
+                    pieceIndex += 1
+
+                  if batchEnd >= endPiece then
+                    IO.pure(finalizeProgressSpans(openRange, ranges))
+                  else IO.cede *> loop(batchEnd + 1, openRange, ranges)
+
+                loop(startPiece, None, Nil).flatTap { ranges =>
+                  IO {
+                    session.cachedAvailableRanges = ranges
+                    session.lastAvailableRangesAt = System.currentTimeMillis()
+                    session.availableRangesFileIndex = session.activeFileIndex
+                  }
+                }
 
     private def torrentFileScore(file: js.Dynamic): Double =
       val name = file.selectDynamic("name").toString.toLowerCase
@@ -903,6 +1241,299 @@ object ElectronShellMain extends IOApp.Simple:
         )
       }
 
+    private def ensureLocalMediaServer: IO[String] =
+      localMediaBaseUrl match
+        case Some(baseUrl) => IO.pure(baseUrl)
+        case None => createLocalMediaServer
+
+    private def createLocalMediaServer: IO[String] =
+      IO.async_[String] { callback =>
+        val server = httpModule.createServer(
+          js.Any
+            .fromFunction2((request: js.Dynamic, response: js.Dynamic) => serveLocalMediaRequest(request, response))
+            .asInstanceOf[js.Function2[js.Dynamic, js.Dynamic, Unit]]
+        )
+
+        server.once(
+          "error",
+          js.Any
+            .fromFunction1((error: js.Dynamic) => callback(Left(js.JavaScriptException(error))))
+            .asInstanceOf[js.Function1[js.Dynamic, Unit]]
+        )
+        server.listen(
+          0,
+          "127.0.0.1",
+          js.Any
+            .fromFunction0(() =>
+              val address = server.address()
+              val baseUrl = s"http://127.0.0.1:${address.port.asInstanceOf[Int]}"
+              localMediaServer = Some(server)
+              localMediaBaseUrl = Some(baseUrl)
+              callback(Right(baseUrl))
+            )
+            .asInstanceOf[js.Function0[Unit]]
+        )
+      }
+
+    private def localMediaUrl(value: String): IO[String] =
+      ensureLocalMediaServer.map { baseUrl =>
+        val encodedPath = encodeLocalMediaPath(value)
+        val suffix = if encodedPath.startsWith("/") then encodedPath else s"/$encodedPath"
+        s"$baseUrl/local/$localMediaToken$suffix"
+      }
+
+    private def localDirectItem(name: String, value: String, sourceType: String, isHls: Boolean = false): IO[SourceItem] =
+      localMediaUrl(value).map { playbackUrl =>
+        directItem(name, playbackUrl, sourceType, path = Some(value), isHls = isHls)
+      }
+
+    private def localSubtitleCandidate(value: String): IO[SubtitleCandidate] =
+      localMediaUrl(value).map { sourceUrl =>
+        SubtitleCandidate(
+          id = RandomUUID(),
+          name = basename(value),
+          sourceUrl = sourceUrl,
+          kind = "external",
+          language = None
+        )
+      }
+
+    private def resolveLocalPlayableItem(value: String): IO[SourceItem] =
+      localDirectItem(basename(value), value, "local")
+
+    private def compatibilityItem(value: String): IO[SourceItem] =
+      ensureCompatibilitySession(value).flatMap { session =>
+        compatibilityPlaybackUrl(session.sessionId).map { playbackUrl =>
+          directItem(
+            name = basename(value),
+            playbackUrl = playbackUrl,
+            sourceType = "local-compat",
+            path = Some(value),
+            isHls = false
+          )
+        }
+      }
+
+    private def compatibilityPlaybackUrl(sessionId: String): IO[String] =
+      ensureLocalMediaServer.map(baseUrl => s"$baseUrl/compat/$sessionId/compat.mp4")
+
+    private def ensureCompatibilitySession(sourcePath: String): IO[CompatibilitySession] =
+      IO(compatibilitySourceIndex.get(sourcePath).flatMap(compatibilitySessions.get)).flatMap {
+        case Some(session) => IO.pure(session)
+        case None => createCompatibilitySession(sourcePath)
+      }
+
+    private def createCompatibilitySession(sourcePath: String): IO[CompatibilitySession] =
+      ffmpegPath match
+        case None =>
+          IO.raiseError(new RuntimeException("removed-package is unavailable, so unsupported audio cannot be transcoded."))
+        case Some(binaryPath) =>
+          for
+            sessionId <- IO(RandomUUID())
+            tempDir <- mkTempDir("metals-media-player-compat-")
+            outputPath = resolvePath(tempDir, "compat.mp4")
+            session <- spawnCompatibilitySession(sessionId, sourcePath, tempDir, outputPath, binaryPath)
+            _ <- waitForCompatibilityOutput(session)
+            _ <- IO {
+              compatibilitySessions = compatibilitySessions.updated(sessionId, session)
+              compatibilitySourceIndex = compatibilitySourceIndex.updated(sourcePath, sessionId)
+            }
+          yield session
+
+    private def mkTempDir(prefix: String): IO[String] =
+      promiseToIO(
+        fsPromises
+          .mkdtemp(pathModule.join(tmpDir, prefix).asInstanceOf[String])
+          .asInstanceOf[js.Promise[String]]
+      )
+
+    private def spawnCompatibilitySession(
+        sessionId: String,
+        sourcePath: String,
+        tempDir: String,
+        outputPath: String,
+        binaryPath: String
+    ): IO[CompatibilitySession] =
+      IO {
+        val stderr = new StringBuilder
+        val child = childProcessModule.spawn(
+          binaryPath,
+          js.Array(
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-i",
+            sourcePath,
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a:0?",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-sn",
+            "-dn",
+            "-movflags",
+            "+faststart",
+            outputPath
+          ),
+          js.Dynamic.literal(stdio = js.Array("ignore", "ignore", "pipe"))
+        )
+
+        child.stderr.on(
+          "data",
+          js.Any
+            .fromFunction1((chunk: js.Any) =>
+              if stderr.length < 4000 then stderr.append(chunk.toString)
+            )
+            .asInstanceOf[js.Function1[js.Any, Unit]]
+        )
+
+        CompatibilitySession(
+          sessionId = sessionId,
+          sourcePath = sourcePath,
+          tempDir = tempDir,
+          outputPath = outputPath,
+          process = child,
+          stderr = stderr
+        )
+      }
+
+    private def waitForCompatibilityOutput(session: CompatibilitySession, attemptsLeft: Int = 1200): IO[Unit] =
+      stat(session.outputPath).flatMap { maybeFile =>
+        val exitCode = optInt(session.process, "exitCode")
+
+        (maybeFile, exitCode) match
+          case (Some(_), Some(0)) =>
+            IO.unit
+          case (_, Some(code)) if code != 0 =>
+            IO.raiseError(
+              new RuntimeException(
+                nonBlank(session.stderr.toString.trim).getOrElse(s"Compatibility transcode exited with code $code.")
+              )
+            )
+          case (Some(_), Some(_)) =>
+            IO.unit
+          case (_, _) if attemptsLeft > 0 =>
+            IO.sleep(250.millis) *> waitForCompatibilityOutput(session, attemptsLeft - 1)
+          case (Some(_), None) =>
+            IO.raiseError(new RuntimeException("Compatibility transcode did not report completion for compat.mp4."))
+          case (None, _) =>
+            IO.raiseError(new RuntimeException("Compatibility transcode timed out before producing compat.mp4."))
+      }
+
+    private def encodeLocalMediaPath(value: String): String =
+      pathModule
+        .resolve(value)
+        .asInstanceOf[String]
+        .replace("\\", "/")
+        .split("/", -1)
+        .toList
+        .map(encodeUrlPathSegment)
+        .mkString("/")
+
+    private def decodeLocalMediaPath(pathname: String): Option[String] =
+      val prefix = s"/local/$localMediaToken"
+      if !pathname.startsWith(prefix) then None
+      else
+        val decoded = pathname
+          .stripPrefix(prefix)
+          .split("/", -1)
+          .toList
+          .map(decodeUrlPathSegment)
+          .mkString("/")
+
+        Option.when(decoded.nonEmpty) {
+          if decoded.matches("/[A-Za-z]:/.*") then decoded.drop(1)
+          else decoded
+        }
+
+    private def serveLocalMediaRequest(request: js.Dynamic, response: js.Dynamic): Unit =
+      writeCorsHeaders(response)
+      if request.method.toString == "OPTIONS" then
+        response.writeHead(204)
+        response.end()
+      else
+        val url = newUrl(request.url.toString, Some("http://127.0.0.1"))
+        decodeCompatibilityRequest(url.pathname.toString)
+          .orElse(decodeLocalMediaPath(url.pathname.toString).map(localPath => Left(localPath)))
+          match
+            case None =>
+              response.writeHead(404)
+              response.end("Not found")
+            case Some(Left(localPath)) =>
+              dispatcher.unsafeRunAndForget(serveLocalFile(localPath, request, response))
+            case Some(Right((session, relativePath))) =>
+              dispatcher.unsafeRunAndForget(serveCompatibilityFile(session, relativePath, request, response))
+
+    private def decodeCompatibilityRequest(pathname: String): Option[Either[String, (CompatibilitySession, String)]] =
+      val segments = pathname.split("/").toList.filter(_.nonEmpty)
+      segments match
+        case "compat" :: sessionId :: fileSegments if fileSegments.nonEmpty =>
+          compatibilitySessions.get(sessionId).flatMap { session =>
+            val relativePath = fileSegments.map(decodeUrlPathSegment).mkString("/")
+            sanitizeRelativePath(relativePath).map(path => Right((session, path)))
+          }
+        case _ => None
+
+    private def sanitizeRelativePath(value: String): Option[String] =
+      val segments = value.split("/").toList
+      Option.when(segments.nonEmpty && segments.forall(segment => segment.nonEmpty && segment != "." && segment != ".."))(value)
+
+    private def serveLocalFile(localPath: String, request: js.Dynamic, response: js.Dynamic): IO[Unit] =
+      serveFilesystemPath(localPath, request, response, directoryMessage = "Directories are not supported")
+
+    private def serveCompatibilityFile(
+        session: CompatibilitySession,
+        relativePath: String,
+        request: js.Dynamic,
+        response: js.Dynamic
+    ): IO[Unit] =
+      serveFilesystemPath(resolvePath(session.tempDir, relativePath), request, response, directoryMessage = "Compatibility stream directories are not supported")
+
+    private def serveFilesystemPath(
+        filePath: String,
+        request: js.Dynamic,
+        response: js.Dynamic,
+        directoryMessage: String
+    ): IO[Unit] =
+      stat(filePath)
+        .flatMap {
+          case None =>
+            IO {
+              response.writeHead(404)
+              response.end("Unknown file")
+              ()
+            }
+          case Some(entry) if isDirectory(entry) =>
+            IO {
+              response.writeHead(403)
+              response.end(directoryMessage)
+              ()
+            }
+          case Some(entry) =>
+            val length = optDouble(entry, "size").getOrElse(0d).toLong
+            IO {
+              serveRangedContent(request, response, basename(filePath), length) { (start, end) =>
+                fsModule.createReadStream(filePath, js.Dynamic.literal(start = start, end = end))
+              }
+            }
+        }
+        .handleErrorWith { error =>
+          IO {
+            val headersSent = response.selectDynamic("headersSent").asInstanceOf[js.UndefOr[Boolean]].toOption.getOrElse(false)
+            val writableEnded = response.selectDynamic("writableEnded").asInstanceOf[js.UndefOr[Boolean]].toOption.getOrElse(false)
+            if !headersSent && !writableEnded then
+              response.writeHead(500)
+              response.end(nonBlank(error.getMessage).getOrElse("Failed to stream file"))
+            ()
+          }
+        }
+
     private def serveTorrentRequest(session: TorrentSession, request: js.Dynamic, response: js.Dynamic): Unit =
       writeCorsHeaders(response)
       if request.method.toString == "OPTIONS" then
@@ -924,28 +1555,71 @@ object ElectronShellMain extends IOApp.Simple:
               response.end("Unknown file")
             else
               val length = optDouble(file, "length").getOrElse(0d).toLong
-              val rangeInfo = parseRangeHeader(optString(request.headers, "range"), length)
-              val start = rangeInfo._1
-              val end = rangeInfo._2
-              val partial = rangeInfo._3
-              val chunkSize = end - start + 1
-              val contentType = MimeModule.lookup(file.selectDynamic("name").toString).toString
-
-              response.setHeader("Accept-Ranges", "bytes")
-              response.setHeader("Content-Type", if contentType == "false" then "application/octet-stream" else contentType)
-              response.setHeader("Content-Length", chunkSize.toString)
-
-              if partial then
-                response.setHeader("Content-Range", s"bytes $start-$end/$length")
-                response.writeHead(206)
-              else response.writeHead(200)
-
-              if request.method.toString == "HEAD" then response.end()
-              else file.createReadStream(js.Dynamic.literal(start = start, end = end)).pipe(response)
+              serveRangedContent(request, response, file.selectDynamic("name").toString, length) { (start, end) =>
+                file.createReadStream(js.Dynamic.literal(start = start, end = end))
+              }
 
     private def writeCorsHeaders(response: js.Dynamic): Unit =
       response.setHeader("Access-Control-Allow-Origin", "*")
       response.setHeader("Access-Control-Allow-Headers", "*")
+
+    private def serveRangedContent(
+        request: js.Dynamic,
+        response: js.Dynamic,
+        name: String,
+        length: Long
+    )(streamFactory: (Long, Long) => js.Dynamic): Unit =
+      if length <= 0 then
+        response.writeHead(404)
+        response.end("Empty file")
+      else
+        val rangeInfo = parseRangeHeader(optString(request.headers, "range"), length)
+        val start = rangeInfo._1
+        val end = rangeInfo._2
+        val partial = rangeInfo._3
+        val chunkSize = end - start + 1
+        val contentType = MimeModule.lookup(name).toString
+
+        response.setHeader("Accept-Ranges", "bytes")
+        response.setHeader("Content-Type", if contentType == "false" then "application/octet-stream" else contentType)
+        response.setHeader("Content-Length", chunkSize.toString)
+
+        if partial then
+          response.setHeader("Content-Range", s"bytes $start-$end/$length")
+          response.writeHead(206)
+        else response.writeHead(200)
+
+        if request.method.toString == "HEAD" then response.end()
+        else
+          val stream = streamFactory(start, end)
+
+          response.once(
+            "close",
+            js.Any
+              .fromFunction0(() =>
+                val destroy = stream.selectDynamic("destroy")
+                if !js.isUndefined(destroy) && destroy != null then destroy.call(stream)
+              )
+              .asInstanceOf[js.Function0[Unit]]
+          )
+
+          stream.once(
+            "error",
+            js.Any
+              .fromFunction1((_: js.Dynamic) =>
+                val writableEnded =
+                  response.selectDynamic("writableEnded").asInstanceOf[js.UndefOr[Boolean]].toOption.getOrElse(false)
+                val destroyed =
+                  response.selectDynamic("destroyed").asInstanceOf[js.UndefOr[Boolean]].toOption.getOrElse(false)
+
+                if !writableEnded && !destroyed then
+                  response.writeHead(499)
+                  response.end()
+              )
+              .asInstanceOf[js.Function1[js.Dynamic, Unit]]
+          )
+
+          stream.pipe(response)
 
     private def parseRangeHeader(header: Option[String], totalLength: Long): (Long, Long, Boolean) =
       header match
@@ -958,41 +1632,67 @@ object ElectronShellMain extends IOApp.Simple:
             case _ => (0L, totalLength - 1, false)
         case _ => (0L, totalLength - 1, false)
 
-    private def refreshTorrentStatus(session: TorrentSession, phase: String, message: String): IO[Unit] =
-      val files = session.torrent.selectDynamic("files").asInstanceOf[js.Array[js.Dynamic]]
-      val currentFile = if session.activeFileIndex >= 0 && session.activeFileIndex < files.length then files(session.activeFileIndex) else null
-      val currentFileProgress =
-        if currentFile != null then
-          val downloaded = optDouble(currentFile, "downloaded").getOrElse(0d)
-          val length = optDouble(currentFile, "length").getOrElse(0d)
-          if length > 0 then downloaded / length else optDouble(session.torrent, "progress").getOrElse(0d)
-        else 0d
+    private def refreshTorrentStatus(
+        session: TorrentSession,
+        phase: String,
+        message: String,
+        minimumEmitGapMillis: Long = 0L
+    ): IO[Unit] =
+      for
+        previousStatus <- IO.pure(session.status)
+        files <- IO.pure(session.torrent.selectDynamic("files").asInstanceOf[js.Array[js.Dynamic]])
+        currentFile <- IO.pure(if session.activeFileIndex >= 0 && session.activeFileIndex < files.length then files(session.activeFileIndex) else null)
+        currentFileProgress <- IO.pure {
+          if currentFile != null then
+            val downloaded = optDouble(currentFile, "downloaded").getOrElse(0d)
+            val length = optDouble(currentFile, "length").getOrElse(0d)
+            if length > 0 then downloaded / length else optDouble(session.torrent, "progress").getOrElse(0d)
+          else 0d
+        }
+        availableRanges <- torrentAvailableRanges(session)
+        _ <- IO {
+          session.status = TorrentStatus(
+            phase = phase,
+            message = message,
+            sessionId = session.sessionId,
+            name = optString(session.torrent, "name"),
+            currentFileName = Option(currentFile).map(_.selectDynamic("name").toString),
+            progress = optDouble(session.torrent, "progress").getOrElse(0d),
+            currentFileProgress = currentFileProgress,
+            availableRanges = availableRanges,
+            downloadSpeed = optDouble(session.torrent, "downloadSpeed").getOrElse(0d),
+            uploadSpeed = optDouble(session.torrent, "uploadSpeed").getOrElse(0d),
+            peers = optInt(session.torrent, "numPeers").getOrElse(0),
+            infoHash = optString(session.torrent, "infoHash")
+          )
+        }
+        shouldForceEmit <- IO.pure(
+          previousStatus.phase != session.status.phase ||
+            previousStatus.message != session.status.message ||
+            previousStatus.currentFileName != session.status.currentFileName
+        )
+        _ <- emitTorrentStatus(session, shouldForceEmit, minimumEmitGapMillis)
+      yield ()
 
-      session.status = TorrentStatus(
-        phase = phase,
-        message = message,
-        sessionId = session.sessionId,
-        name = optString(session.torrent, "name"),
-        currentFileName = Option(currentFile).map(_.selectDynamic("name").toString),
-        progress = optDouble(session.torrent, "progress").getOrElse(0d),
-        currentFileProgress = currentFileProgress,
-        downloadSpeed = optDouble(session.torrent, "downloadSpeed").getOrElse(0d),
-        uploadSpeed = optDouble(session.torrent, "uploadSpeed").getOrElse(0d),
-        peers = optInt(session.torrent, "numPeers").getOrElse(0),
-        infoHash = optString(session.torrent, "infoHash")
-      )
-
-      emitTorrentStatus(session)
-
-    private def emitTorrentStatus(session: TorrentSession): IO[Unit] =
-      sendRendererEvent(ShellEventEnvelope(`type` = "torrent-status", status = Some(session.status)))
+    private def emitTorrentStatus(
+        session: TorrentSession,
+        force: Boolean = false,
+        minimumEmitGapMillis: Long = 0L
+    ): IO[Unit] =
+      val now = System.currentTimeMillis()
+      if force || minimumEmitGapMillis <= 0L || now - session.lastStatusEmitAt >= minimumEmitGapMillis then
+        IO(session.lastStatusEmitAt = now) *>
+          sendRendererEvent(ShellEventEnvelope(`type` = "torrent-status", status = Some(session.status)))
+      else IO.unit
 
     private def selectTorrentFile(sessionId: String, fileIndex: Int): IO[Option[SourceItem]] =
       sessions.get.map(_.get(sessionId)).flatMap {
         case None => IO.pure(None)
         case Some(session) =>
           session.activeFileIndex = fileIndex
-          refreshTorrentStatus(session, session.status.phase, session.status.message) *>
+          session.availableRangesFileIndex = -1
+          prioritizeTorrentFile(session, fileIndex) *>
+            refreshTorrentStatus(session, session.status.phase, session.status.message) *>
             IO.pure(session.playableItems.find(_.streamIndex.contains(fileIndex)))
       }
 
@@ -1019,6 +1719,30 @@ object ElectronShellMain extends IOApp.Simple:
           IO.async_[Unit] { callback =>
             value.close(js.Any.fromFunction0(() => callback(Right(()))).asInstanceOf[js.Function0[Unit]])
           }
+
+    private def closeLocalMediaServer: IO[Unit] =
+      closeServer(localMediaServer) *> IO {
+        localMediaServer = None
+        localMediaBaseUrl = None
+      }
+
+    private def closeCompatibilitySessions: IO[Unit] =
+      IO(compatibilitySessions.values.toList).flatMap(_.traverse_(destroyCompatibilitySession)) *> IO {
+        compatibilitySessions = Map.empty
+        compatibilitySourceIndex = Map.empty
+      }
+
+    private def destroyCompatibilitySession(session: CompatibilitySession): IO[Unit] =
+      IO {
+        val kill = session.process.selectDynamic("kill")
+        if !js.isUndefined(kill) && kill != null then
+          try kill.call(session.process, "SIGKILL")
+          catch case _: Throwable => ()
+      } *> promiseToIO(
+        fsPromises
+          .rm(session.tempDir, js.Dynamic.literal(recursive = true, force = true))
+          .asInstanceOf[js.Promise[js.Any]]
+      ).attempt.void
 
     private def destroyTorrent(torrent: js.Dynamic): IO[Unit] =
       IO.async_[Unit] { callback =>

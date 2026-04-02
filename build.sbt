@@ -5,7 +5,7 @@ lazy val fullLinkAll = taskKey[Unit]("Full-link the renderer, Electron shell, an
 
 ThisBuild / organization := "dev.scone"
 ThisBuild / version := "0.1.0-SNAPSHOT"
-ThisBuild / scalaVersion := "3.3.3"
+ThisBuild / scalaVersion := "3.8.2"
 
 val rootDir = file(".")
 
