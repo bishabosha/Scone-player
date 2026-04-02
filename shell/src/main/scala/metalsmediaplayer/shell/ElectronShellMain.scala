@@ -247,14 +247,18 @@ object ElectronShellMain extends IOApp.Simple:
         .filterNot(_.endsWith("/electron"))
         .filterNot(_.endsWith("\\electron.exe"))
 
+    private def appBasePath: String =
+      val raw = app.getAppPath().asInstanceOf[String]
+      if basename(raw) == "electron" then dirname(raw) else raw
+
     private def preloadPath: String =
       val mode = if app.isPackaged.asInstanceOf[Boolean] then "prod" else "dev"
-      joinPath(app.getAppPath().asInstanceOf[String], "electron", "generated", s"$mode/preload/main.js")
+      joinPath(appBasePath, "electron", "generated", s"$mode/preload/main.js")
 
     private def loadRenderer(window: js.Dynamic): IO[Unit] =
       if app.isPackaged.asInstanceOf[Boolean] then
         promiseToIO(
-          window.loadFile(joinPath(app.getAppPath().asInstanceOf[String], "dist", "index.html")).asInstanceOf[js.Promise[js.Any]]
+          window.loadFile(joinPath(appBasePath, "dist", "index.html")).asInstanceOf[js.Promise[js.Any]]
         ).void
       else promiseToIO(window.loadURL("http://127.0.0.1:5173").asInstanceOf[js.Promise[js.Any]]).void
 
@@ -286,10 +290,12 @@ object ElectronShellMain extends IOApp.Simple:
       IO {
         window.on(
           "closed",
-          (() =>
-            mainWindow = None
-            dispatcher.unsafeRunAndForget(rendererReady.set(false))
-          ): js.Function0[Unit]
+          js.Any
+            .fromFunction0(() =>
+              mainWindow = None
+              dispatcher.unsafeRunAndForget(rendererReady.set(false))
+            )
+            .asInstanceOf[js.Function0[Unit]]
         )
       } *> loadRenderer(window)
 
@@ -322,52 +328,64 @@ object ElectronShellMain extends IOApp.Simple:
       js.Dynamic.literal(
         label = label,
         accelerator = accelerator,
-        click = (() => dispatcher.unsafeRunAndForget(sendShellCommand(commandName))): js.Function0[Unit]
+        click = js.Any
+          .fromFunction0(() => dispatcher.unsafeRunAndForget(sendShellCommand(commandName)))
+          .asInstanceOf[js.Function0[Unit]]
       )
 
     private def registerAppEvents(): Unit =
       app.on(
         "second-instance",
-        ((_: js.Any, argv: js.Array[String]) =>
-          mainWindow.foreach { window =>
-            if window.isMinimized().asInstanceOf[Boolean] then window.restore()
-            window.focus()
-          }
-          dispatcher.unsafeRunAndForget(dispatchOrQueueInputs(argv.toList))
-        ): js.Function2[js.Any, js.Array[String], Unit]
+        js.Any
+          .fromFunction2((_: js.Any, argv: js.Array[String]) =>
+            mainWindow.foreach { window =>
+              if window.isMinimized().asInstanceOf[Boolean] then window.restore()
+              window.focus()
+            }
+            dispatcher.unsafeRunAndForget(dispatchOrQueueInputs(argv.toList))
+          )
+          .asInstanceOf[js.Function2[js.Any, js.Array[String], Unit]]
       )
 
       app.on(
         "open-file",
-        ((event: js.Dynamic, filePath: String) =>
-          event.preventDefault()
-          dispatcher.unsafeRunAndForget(dispatchOrQueueInputs(List(filePath)))
-        ): js.Function2[js.Dynamic, String, Unit]
+        js.Any
+          .fromFunction2((event: js.Dynamic, filePath: String) =>
+            event.preventDefault()
+            dispatcher.unsafeRunAndForget(dispatchOrQueueInputs(List(filePath)))
+          )
+          .asInstanceOf[js.Function2[js.Dynamic, String, Unit]]
       )
 
       app.on(
         "activate",
-        (() =>
-          if ElectronModule.BrowserWindow.getAllWindows().length.asInstanceOf[Int] == 0 then
-            dispatcher.unsafeRunAndForget(createMainWindow.void)
-        ): js.Function0[Unit]
+        js.Any
+          .fromFunction0(() =>
+            if ElectronModule.BrowserWindow.getAllWindows().length.asInstanceOf[Int] == 0 then
+              dispatcher.unsafeRunAndForget(createMainWindow.void)
+          )
+          .asInstanceOf[js.Function0[Unit]]
       )
 
       app.on(
         "window-all-closed",
-        (() =>
-          if js.Dynamic.global.process.platform.asInstanceOf[String] != "darwin" then app.quit()
-        ): js.Function0[Unit]
+        js.Any
+          .fromFunction0(() =>
+            if js.Dynamic.global.process.platform.asInstanceOf[String] != "darwin" then app.quit()
+          )
+          .asInstanceOf[js.Function0[Unit]]
       )
 
       app.on(
         "before-quit",
-        (() =>
-          dispatcher.unsafeRunAndForget(
-            updatePowerSaveBlocker(PlaybackPowerState(playing = false, paused = true)) *>
-              destroyAllTorrents
+        js.Any
+          .fromFunction0(() =>
+            dispatcher.unsafeRunAndForget(
+              updatePowerSaveBlocker(PlaybackPowerState(playing = false, paused = true)) *>
+                destroyAllTorrents
+            )
           )
-        ): js.Function0[Unit]
+          .asInstanceOf[js.Function0[Unit]]
       )
 
     private def registerIpcHandlers(): Unit =

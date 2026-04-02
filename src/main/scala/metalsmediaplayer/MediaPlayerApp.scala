@@ -385,10 +385,11 @@ object MediaPlayerApp extends IOWebApp:
       }
 
     private def loadHls(video: dom.html.Video, item: SourceItem): IO[Unit] =
-      val xhrSetup: js.Function2[js.Dynamic, js.Any, Unit] = (xhr, _) =>
+      val xhrSetup = js.Any.fromFunction2((xhr: js.Dynamic, _: js.Any) =>
         item.requestHeaders.foreach { case (name, value) =>
           xhr.setRequestHeader(name, value)
         }
+      ).asInstanceOf[js.Function2[js.Dynamic, js.Any, Unit]]
 
       val config =
         if item.requestHeaders.nonEmpty then js.Dynamic.literal(enableWorker = true, xhrSetup = xhrSetup)
@@ -399,7 +400,9 @@ object MediaPlayerApp extends IOWebApp:
         dispatcher.unsafeRunAndForget(hlsRef.set(Some(hls)))
         hls.on(
           Hls.Events.selectDynamic("MANIFEST_PARSED").toString,
-          ((_: js.Any, _: js.Any) => dispatcher.unsafeRunAndForget(playQuietly(video))).asInstanceOf[js.Function2[js.Any, js.Any, Unit]]
+          js.Any
+            .fromFunction2((_: js.Any, _: js.Any) => dispatcher.unsafeRunAndForget(playQuietly(video)))
+            .asInstanceOf[js.Function2[js.Any, js.Any, Unit]]
         )
         hls.attachMedia(video)
         hls.loadSource(item.playbackUrl)

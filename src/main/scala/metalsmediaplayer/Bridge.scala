@@ -13,8 +13,8 @@ import scala.scalajs.js.annotation.JSImport
 object ShellBridge:
   private def mediaShell = js.Dynamic.global.window.selectDynamic("mediaShell")
 
-  private def promiseToIO[A](promise: js.Promise[A]): IO[A] =
-    IO.fromFuture(IO(promise.toFuture))
+  private def promiseToIO[A](promise: => js.Promise[A]): IO[A] =
+    IO.defer(IO.fromFuture(IO(promise.toFuture)))
 
   private def decodeResponse[A](raw: String)(using io.circe.Decoder[A]): IO[A] =
     IO.fromEither(JsonSupport.fromJson[A](raw).leftMap(new RuntimeException(_)))
@@ -53,7 +53,8 @@ object ShellBridge:
       IO {
         mediaShell
           .onEvent(
-            ((raw: String) => dispatcher.unsafeRunAndForget(handler(raw)))
+            js.Any
+              .fromFunction1((raw: String) => dispatcher.unsafeRunAndForget(handler(raw)))
               .asInstanceOf[js.Function1[String, Unit]]
           )
           .asInstanceOf[js.Function0[Unit]]
