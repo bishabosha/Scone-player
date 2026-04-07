@@ -2,5 +2,7 @@ node_modules/
 .cellar/
 .bloop/
 target/
+build/
+electron/native/build/
 electron/generated/
 dist/
