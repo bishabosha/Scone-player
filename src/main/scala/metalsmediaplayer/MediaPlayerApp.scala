@@ -170,6 +170,14 @@ object MediaPlayerApp extends IOWebApp:
         if current.screen == Screen.Player then noteInteraction else IO.unit
       }
 
+    private def focusPlayerShell: IO[Unit] =
+      IO {
+        Option(dom.document.getElementById(playerShellId)).foreach { element =>
+          element.setAttribute("tabindex", "-1")
+          element.asInstanceOf[js.Dynamic].focus().asInstanceOf[Unit]
+        }
+      }.handleErrorWith(_ => IO.unit)
+
     private def hasEditableFocusNow: Boolean =
       Option(dom.document.activeElement).exists { element =>
         val tag = Option(element.tagName).getOrElse("").toLowerCase
@@ -180,8 +188,16 @@ object MediaPlayerApp extends IOWebApp:
               .selectDynamic("isContentEditable")
               .asInstanceOf[js.UndefOr[Boolean]]
               .getOrElse(false)
+        val inputType =
+          element
+            .asInstanceOf[js.Dynamic]
+            .selectDynamic("type")
+            .asInstanceOf[js.UndefOr[String]]
+            .toOption
+            .map(_.toLowerCase)
+        val editableInput = tag == "input" && inputType.forall(_ != "range")
 
-        editable || tag == "input" || tag == "textarea" || tag == "select"
+        editable || editableInput || tag == "textarea" || tag == "select"
       }
 
     private def shouldDispatchKeyboardShortcut(event: dom.KeyboardEvent): Boolean =
@@ -195,7 +211,7 @@ object MediaPlayerApp extends IOWebApp:
 
     private def handleKeyboardShortcut(event: dom.KeyboardEvent): IO[Unit] =
       state.get.flatMap { current =>
-        if current.screen == Screen.Player && current.playback.active && !current.urlModalOpen then
+        if current.screen == Screen.Player && current.activeId.nonEmpty && !current.urlModalOpen then
           IO(event.preventDefault()) *> noteInteraction *> togglePlayPause
         else IO.unit
       }
@@ -208,10 +224,10 @@ object MediaPlayerApp extends IOWebApp:
             if shouldDispatchKeyboardShortcut(keyboardEvent) then
               dispatcher.unsafeRunAndForget(handleKeyboardShortcut(keyboardEvent))
 
-          dom.document.addEventListener("keydown", listener)
+          dom.window.addEventListener("keydown", listener, true)
           listener
         }
-      }(listener => IO(dom.document.removeEventListener("keydown", listener))).void
+      }(listener => IO(dom.window.removeEventListener("keydown", listener, true))).void
 
     private def setUrlModal(open: Boolean): IO[Unit] =
       state.update(_.copy(urlModalOpen = open, menuOpen = None, chromeVisible = true))
@@ -299,6 +315,7 @@ object MediaPlayerApp extends IOWebApp:
         _ <- state.update(_.copy(activeId = Some(item.id), screen = Screen.Player, menuOpen = None, chromeVisible = true))
         _ <- menuState.update(_.copy(subtitleCandidates = item.subtitleCandidates))
         _ <- loadSource(item)
+        _ <- IO.sleep(40.millis) *> focusPlayerShell
         _ <- ShellBridge.inspect(item).attempt.flatMap {
           case Right(Some(probe)) =>
             val summary =
