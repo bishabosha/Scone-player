@@ -4,11 +4,9 @@ import cats.effect.{IO, Resource}
 import cats.effect.std.Dispatcher
 import cats.syntax.all.*
 import metalsmediaplayer.shared.*
-import org.scalajs.dom
 
 import scala.scalajs.js
 import scala.scalajs.js.JSConverters.*
-import scala.scalajs.js.annotation.JSImport
 
 object ShellBridge:
   private def mediaShell = js.Dynamic.global.window.selectDynamic("mediaShell")
@@ -47,6 +45,9 @@ object ShellBridge:
 
   def debugLogPath: IO[String] =
     promiseToIO(mediaShell.debugLogPath().asInstanceOf[js.Promise[String]])
+
+  def debugUiEnabled: IO[Boolean] =
+    promiseToIO(mediaShell.debugUiEnabled().asInstanceOf[js.Promise[String]]).map(_ == "true")
 
   def appendDebugLog(value: String): IO[Unit] =
     promiseToIO(mediaShell.appendDebugLog(value).asInstanceOf[js.Promise[js.Any]]).void
@@ -108,22 +109,3 @@ object ShellBridge:
           .asInstanceOf[js.Function0[Unit]]
       }
     }(dispose => IO(dispose())).void
-
-@js.native
-@JSImport("hls.js", JSImport.Default)
-class Hls(config: js.UndefOr[js.Any] = js.undefined) extends js.Object:
-  def attachMedia(media: dom.html.Video): Unit = js.native
-  def loadSource(url: String): Unit = js.native
-  def startLoad(startPosition: js.UndefOr[Double] = js.undefined): Unit = js.native
-  def destroy(): Unit = js.native
-  def on(event: String, callback: js.Function2[js.Any, js.Any, Unit]): Unit = js.native
-  var audioTrack: Int = js.native
-  val audioTracks: js.Array[js.Dynamic] = js.native
-  var subtitleTrack: Int = js.native
-  val subtitleTracks: js.Array[js.Dynamic] = js.native
-
-@js.native
-@JSImport("hls.js", JSImport.Default)
-object Hls extends js.Object:
-  def isSupported(): Boolean = js.native
-  val Events: js.Dynamic = js.native

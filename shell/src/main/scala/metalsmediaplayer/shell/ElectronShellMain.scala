@@ -1,7 +1,7 @@
 package metalsmediaplayer.shell
 
 import cats.effect.{IO, IOApp, Ref}
-import cats.effect.std.Dispatcher
+import cats.effect.std.{Dispatcher, Queue}
 import cats.effect.unsafe.implicits.global
 import cats.syntax.all.*
 import io.circe.Decoder
@@ -266,7 +266,10 @@ object ElectronShellMain extends IOApp.Simple:
       isHls = isHls
     )
 
-  private final class ShellRuntime(dispatcher: Dispatcher[IO]):
+  private final class ShellRuntime(
+      dispatcher: Dispatcher[IO],
+      callbackQueue: Queue[IO, IO[Unit]]
+  ):
     private val app = ElectronModule.app
     private val ipcMain = ElectronModule.ipcMain
     private val dialog = ElectronModule.dialog
@@ -290,6 +293,19 @@ object ElectronShellMain extends IOApp.Simple:
     private var localMediaBaseUrl: Option[String] = None
     private var compatibilitySessions: Map[String, CompatibilitySession] = Map.empty
     private var compatibilitySourceIndex: Map[String, String] = Map.empty
+
+    private def enqueueCallback(effect: IO[Unit]): Unit =
+      dispatcher.unsafeRunAndForget(callbackQueue.offer(effect))
+
+    private def callbackWorker: IO[Unit] =
+      callbackQueue.take
+        .flatMap { task =>
+          task.handleErrorWith { error =>
+            appendDebugLog(s"callback failure: ${Option(error.getMessage).getOrElse(error.toString)}")
+              .handleErrorWith(_ => IO.unit)
+          }
+        }
+        .foreverM
 
     private def emptyPlaybackSnapshot: PlaybackSnapshot =
       PlaybackSnapshot(
@@ -397,6 +413,7 @@ object ElectronShellMain extends IOApp.Simple:
     def start: IO[Unit] =
       for
         _ <- resetDebugLogFile
+        _ <- callbackWorker.start.void
         _ <- IO(app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required"))
         _ <- IO(registerSingleInstance())
         _ <- IO(registerAppEvents())
@@ -413,9 +430,17 @@ object ElectronShellMain extends IOApp.Simple:
     private def awaitReady: IO[Unit] =
       promiseToIO(app.whenReady().asInstanceOf[js.Promise[js.Any]]).void
 
+    private def processArguments: List[String] =
+      js.Dynamic.global.process.selectDynamic("argv").asInstanceOf[js.Array[String]].toList
+
+    private def hasLaunchFlag(flag: String): Boolean =
+      processArguments.contains(flag)
+
+    private lazy val debugUiEnabled: Boolean =
+      hasLaunchFlag("--debug-ui")
+
     private def parseLaunchArguments(): List[String] =
-      val argv = js.Dynamic.global.process.selectDynamic("argv").asInstanceOf[js.Array[String]].toList
-      argv
+      processArguments
         .drop(1)
         .filterNot(_.startsWith("--"))
         .filterNot(_.endsWith("electron/main.mjs"))
@@ -468,9 +493,12 @@ object ElectronShellMain extends IOApp.Simple:
           "closed",
           js.Any
             .fromFunction0(() =>
-              mainWindow = None
-              nativePlayer.dispose()
-              dispatcher.unsafeRunAndForget(rendererReady.set(false))
+              enqueueCallback(
+                IO {
+                  mainWindow = None
+                  nativePlayer.dispose()
+                } *> rendererReady.set(false)
+              )
             )
             .asInstanceOf[js.Function0[Unit]]
         )
@@ -542,7 +570,7 @@ object ElectronShellMain extends IOApp.Simple:
         label = label,
         accelerator = accelerator,
         click = js.Any
-          .fromFunction0(() => dispatcher.unsafeRunAndForget(sendShellCommand(commandName)))
+          .fromFunction0(() => enqueueCallback(sendShellCommand(commandName)))
           .asInstanceOf[js.Function0[Unit]]
       )
 
@@ -555,7 +583,7 @@ object ElectronShellMain extends IOApp.Simple:
               if window.isMinimized().asInstanceOf[Boolean] then window.restore()
               window.focus()
             }
-            dispatcher.unsafeRunAndForget(dispatchOrQueueInputs(argv.toList))
+            enqueueCallback(dispatchOrQueueInputs(argv.toList))
           )
           .asInstanceOf[js.Function2[js.Any, js.Array[String], Unit]]
       )
@@ -565,7 +593,7 @@ object ElectronShellMain extends IOApp.Simple:
         js.Any
           .fromFunction2((event: js.Dynamic, filePath: String) =>
             event.preventDefault()
-            dispatcher.unsafeRunAndForget(dispatchOrQueueInputs(List(filePath)))
+            enqueueCallback(dispatchOrQueueInputs(List(filePath)))
           )
           .asInstanceOf[js.Function2[js.Dynamic, String, Unit]]
       )
@@ -575,7 +603,7 @@ object ElectronShellMain extends IOApp.Simple:
         js.Any
           .fromFunction0(() =>
             if ElectronModule.BrowserWindow.getAllWindows().length.asInstanceOf[Int] == 0 then
-              dispatcher.unsafeRunAndForget(createMainWindow.void)
+              enqueueCallback(createMainWindow.void)
           )
           .asInstanceOf[js.Function0[Unit]]
       )
@@ -593,7 +621,7 @@ object ElectronShellMain extends IOApp.Simple:
         "before-quit",
         js.Any
           .fromFunction0(() =>
-            dispatcher.unsafeRunAndForget(
+            enqueueCallback(
               updatePowerSaveBlocker(PlaybackPowerState(playing = false, paused = true)) *>
                 disposeNativePlayer *>
                 closeCompatibilitySessions *>
@@ -625,6 +653,7 @@ object ElectronShellMain extends IOApp.Simple:
       )
       handle1[String]("torrent:close-session")(destroyTorrentSession(_).as("null"))
       handle0("app:debug-log-path")(IO.pure(debugLogPath))
+      handle0("app:debug-ui-enabled")(IO.pure(debugUiEnabled.toString))
       handle1[String]("app:append-debug-log")(appendDebugLog(_).as("true"))
       handle1[String]("app:copy-text")(copyText(_).as("true"))
       handle1[String]("media:inspect")(inspectMediaJson)
@@ -649,7 +678,7 @@ object ElectronShellMain extends IOApp.Simple:
       ipcMain.handle(
         channel,
         js.Any
-          .fromFunction1((_: js.Any) => effect.unsafeToPromise())
+          .fromFunction1((_: js.Any) => dispatcher.unsafeToPromise(effect))
           .asInstanceOf[js.Function1[js.Any, js.Promise[String]]]
       )
 
@@ -657,7 +686,7 @@ object ElectronShellMain extends IOApp.Simple:
       ipcMain.handle(
         channel,
         js.Any
-          .fromFunction2((_: js.Any, arg: A) => effect(arg).unsafeToPromise())
+          .fromFunction2((_: js.Any, arg: A) => dispatcher.unsafeToPromise(effect(arg)))
           .asInstanceOf[js.Function2[js.Any, A, js.Promise[String]]]
       )
 
@@ -979,25 +1008,25 @@ object ElectronShellMain extends IOApp.Simple:
           availableRangesFileIndex = -1
         )
 
-        dispatcher.unsafeRunAndForget(sessions.update(_ + (sessionId -> session)) *> emitTorrentStatus(session))
+        enqueueCallback(sessions.update(_ + (sessionId -> session)) *> emitTorrentStatus(session))
 
         torrent.on(
           "infoHash",
           js.Any
-            .fromFunction0(() => dispatcher.unsafeRunAndForget(refreshTorrentStatus(session, "opening", "Info hash resolved.")))
+            .fromFunction0(() => enqueueCallback(refreshTorrentStatus(session, "opening", "Info hash resolved.")))
             .asInstanceOf[js.Function0[Unit]]
         )
         torrent.on(
           "metadata",
           js.Any
-            .fromFunction0(() => dispatcher.unsafeRunAndForget(refreshTorrentStatus(session, "metadata", "Torrent metadata acquired.")))
+            .fromFunction0(() => enqueueCallback(refreshTorrentStatus(session, "metadata", "Torrent metadata acquired.")))
             .asInstanceOf[js.Function0[Unit]]
         )
         torrent.on(
           "download",
           js.Any
             .fromFunction1((_: js.Any) =>
-              dispatcher.unsafeRunAndForget(
+              enqueueCallback(
                 refreshTorrentStatus(session, "downloading", "Downloading and streaming.", minimumEmitGapMillis = 600L)
               )
             )
@@ -1007,7 +1036,7 @@ object ElectronShellMain extends IOApp.Simple:
           "upload",
           js.Any
             .fromFunction1((_: js.Any) =>
-              dispatcher.unsafeRunAndForget(
+              enqueueCallback(
                 refreshTorrentStatus(session, "downloading", "Downloading and streaming.", minimumEmitGapMillis = 600L)
               )
             )
@@ -1016,14 +1045,14 @@ object ElectronShellMain extends IOApp.Simple:
         torrent.on(
           "done",
           js.Any
-            .fromFunction0(() => dispatcher.unsafeRunAndForget(refreshTorrentStatus(session, "complete", "Torrent finished downloading.")))
+            .fromFunction0(() => enqueueCallback(refreshTorrentStatus(session, "complete", "Torrent finished downloading.")))
             .asInstanceOf[js.Function0[Unit]]
         )
         torrent.on(
           "warning",
           js.Any
             .fromFunction1((warning: js.Dynamic) =>
-              dispatcher.unsafeRunAndForget(refreshTorrentStatus(session, "warning", warning.message.toString))
+              enqueueCallback(refreshTorrentStatus(session, "warning", warning.message.toString))
             )
             .asInstanceOf[js.Function1[js.Dynamic, Unit]]
         )
@@ -1032,7 +1061,7 @@ object ElectronShellMain extends IOApp.Simple:
           js.Any
             .fromFunction1((error: js.Dynamic) =>
               val message = optString(error, "message").getOrElse("Torrent failed to open.")
-              dispatcher.unsafeRunAndForget(refreshTorrentStatus(session, "error", message))
+              enqueueCallback(refreshTorrentStatus(session, "error", message))
               callback(Right(ResolveResponse(Nil, List(message))))
             )
             .asInstanceOf[js.Function1[js.Dynamic, Unit]]
@@ -1041,7 +1070,7 @@ object ElectronShellMain extends IOApp.Simple:
           "ready",
           js.Any
             .fromFunction0(() =>
-              dispatcher.unsafeRunAndForget(
+              enqueueCallback(
                 buildTorrentItems(session).attempt.flatMap {
                   case Left(error) => IO(callback(Right(ResolveResponse(Nil, List(error.getMessage)))))
                   case Right(response) => IO(callback(Right(response)))
@@ -1841,6 +1870,8 @@ object ElectronShellMain extends IOApp.Simple:
 
   def run: IO[Unit] =
     Dispatcher.parallel[IO].use { dispatcher =>
-      val runtime = ShellRuntime(dispatcher)
-      runtime.start *> IO.never
+      Queue.unbounded[IO, IO[Unit]].flatMap { callbackQueue =>
+        val runtime = ShellRuntime(dispatcher, callbackQueue)
+        runtime.start *> IO.never
+      }
     }

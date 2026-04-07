@@ -26,6 +26,7 @@ object PreloadMain:
       ElectronModule.ipcRenderer.invoke("torrent:close-session", sessionId)),
     inspect = js.Any.fromFunction1((itemJson: String) => ElectronModule.ipcRenderer.invoke("media:inspect", itemJson)),
     debugLogPath = js.Any.fromFunction0(() => ElectronModule.ipcRenderer.invoke("app:debug-log-path")),
+    debugUiEnabled = js.Any.fromFunction0(() => ElectronModule.ipcRenderer.invoke("app:debug-ui-enabled")),
     appendDebugLog = js.Any.fromFunction1((text: String) => ElectronModule.ipcRenderer.invoke("app:append-debug-log", text)),
     copyText = js.Any.fromFunction1((text: String) => ElectronModule.ipcRenderer.invoke("app:copy-text", text)),
     setPlaybackState = js.Any.fromFunction1((payloadJson: String) =>

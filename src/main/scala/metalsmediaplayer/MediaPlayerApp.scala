@@ -3,7 +3,7 @@ package metalsmediaplayer
 import calico.*
 import calico.html.io.{*, given}
 import calico.syntax.*
-import cats.effect.{IO, Ref, Resource}
+import cats.effect.{FiberIO, IO, Ref, Resource}
 import cats.effect.std.Dispatcher
 import cats.syntax.all.*
 import fs2.Stream
@@ -52,6 +52,7 @@ final case class AppState(
     menuOpen: Option[String],
     dropActive: Boolean,
     probes: Map[String, MediaProbe],
+    debugUiEnabled: Boolean,
     debugLog: Vector[String]
 )
 
@@ -87,6 +88,7 @@ object AppState:
       menuOpen = None,
       dropActive = false,
       probes = Map.empty,
+      debugUiEnabled = false,
       debugLog = Vector.empty
     )
 
@@ -97,9 +99,8 @@ object MediaPlayerApp extends IOWebApp:
   private final class Controller(
       state: SignallingRef[IO, AppState],
       menuState: SignallingRef[IO, MenuSnapshot],
-      hlsRef: Ref[IO, Option[Hls]],
+      noticeDismissRef: Ref[IO, Option[FiberIO[Unit]]],
       powerStateRef: Ref[IO, Option[PlaybackPowerState]],
-      desiredPlayingRef: Ref[IO, Boolean],
       dispatcher: Dispatcher[IO]
   ):
     private val interactionThrottleMillis = 120L
@@ -112,24 +113,33 @@ object MediaPlayerApp extends IOWebApp:
         val stamp = new js.Date().toISOString().substring(11, 23)
         s"$stamp $message"
       }.flatMap { entry =>
-        state.update { current =>
-          current.copy(debugLog = (current.debugLog :+ entry).takeRight(12))
-        } *> IO(
-          dispatcher.unsafeRunAndForget(
-            ShellBridge.appendDebugLog(entry).handleErrorWith(_ => IO.unit)
-          )
-        )
+        state.get.flatMap { current =>
+          val updateDebugConsole =
+            if current.debugUiEnabled then
+              state.update(current => current.copy(debugLog = (current.debugLog :+ entry).takeRight(12)))
+            else IO.unit
+
+          updateDebugConsole *> ShellBridge.appendDebugLog(entry).handleErrorWith(_ => IO.unit)
+        }
       }
 
     def signal = state
 
+    private def cancelNoticeDismiss: IO[Unit] =
+      noticeDismissRef.getAndSet(None).flatMap(_.traverse_(_.cancel))
+
+    private def scheduleNoticeDismiss(
+        notice: Notice,
+        delay: scala.concurrent.duration.FiniteDuration
+    ): IO[Unit] =
+      (IO.sleep(delay) *> state.update { current =>
+        if current.notice.contains(notice) then current.copy(notice = None) else current
+      }).start.flatMap(fiber => noticeDismissRef.set(Some(fiber)))
+
     private def showNotice(notice: Notice, autoDismissAfter: Option[scala.concurrent.duration.FiniteDuration] = Some(transientNoticeDuration)): IO[Unit] =
-      state.update(_.copy(notice = Some(notice), chromeVisible = true)) *>
-        autoDismissAfter.traverse_ { delay =>
-          (IO.sleep(delay) *> state.update { current =>
-            if current.notice.contains(notice) then current.copy(notice = None) else current
-          }).start.void
-        }
+      cancelNoticeDismiss *>
+        state.update(_.copy(notice = Some(notice), chromeVisible = true)) *>
+        autoDismissAfter.traverse_(delay => scheduleNoticeDismiss(notice, delay))
 
     def start: Resource[IO, Unit] =
       for
@@ -137,6 +147,7 @@ object MediaPlayerApp extends IOWebApp:
         _ <- keyboardShortcuts
         _ <- Resource.eval(ShellBridge.rendererReady)
         _ <- Resource.eval(ShellBridge.setPlayerVisible(false))
+        _ <- Resource.eval(ShellBridge.debugUiEnabled.flatMap(enabled => state.update(_.copy(debugUiEnabled = enabled))))
         _ <- Resource.eval(ShellBridge.debugLogPath.flatMap(path => logDebug(s"debug log file: $path")))
         _ <- Resource.eval(ShellBridge.consumePendingLaunches.flatMap(handleResponse(_, autoPlay = true)))
         _ <- playbackLoop.compile.drain.background
@@ -159,41 +170,43 @@ object MediaPlayerApp extends IOWebApp:
         if current.screen == Screen.Player then noteInteraction else IO.unit
       }
 
-    private def hasEditableFocus: IO[Boolean] =
-      IO {
-        Option(dom.document.activeElement).exists { element =>
-          val tag = Option(element.tagName).getOrElse("").toLowerCase
-          val editable =
-            element.hasAttribute("contenteditable") ||
-              element
-                .asInstanceOf[js.Dynamic]
-                .selectDynamic("isContentEditable")
-                .asInstanceOf[js.UndefOr[Boolean]]
-                .getOrElse(false)
+    private def hasEditableFocusNow: Boolean =
+      Option(dom.document.activeElement).exists { element =>
+        val tag = Option(element.tagName).getOrElse("").toLowerCase
+        val editable =
+          element.hasAttribute("contenteditable") ||
+            element
+              .asInstanceOf[js.Dynamic]
+              .selectDynamic("isContentEditable")
+              .asInstanceOf[js.UndefOr[Boolean]]
+              .getOrElse(false)
 
-          editable || tag == "input" || tag == "textarea" || tag == "select"
-        }
+        editable || tag == "input" || tag == "textarea" || tag == "select"
       }
 
+    private def shouldDispatchKeyboardShortcut(event: dom.KeyboardEvent): Boolean =
+      !event.defaultPrevented &&
+        !event.repeat &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        (event.code == "Space" || event.key == " ") &&
+        !hasEditableFocusNow
+
     private def handleKeyboardShortcut(event: dom.KeyboardEvent): IO[Unit] =
-      if event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey then IO.unit
-      else
-        hasEditableFocus.flatMap { editing =>
-          if editing then IO.unit
-          else if event.code == "Space" || event.key == " " then
-            state.get.flatMap { current =>
-              if current.screen == Screen.Player && current.playback.active && !current.urlModalOpen then
-                IO(event.preventDefault()) *> noteInteraction *> togglePlayPause
-              else IO.unit
-            }
-          else IO.unit
-        }
+      state.get.flatMap { current =>
+        if current.screen == Screen.Player && current.playback.active && !current.urlModalOpen then
+          IO(event.preventDefault()) *> noteInteraction *> togglePlayPause
+        else IO.unit
+      }
 
     private def keyboardShortcuts: Resource[IO, Unit] =
       Resource.make {
         IO {
           val listener: js.Function1[dom.Event, Unit] = event =>
-            dispatcher.unsafeRunAndForget(handleKeyboardShortcut(event.asInstanceOf[dom.KeyboardEvent]))
+            val keyboardEvent = event.asInstanceOf[dom.KeyboardEvent]
+            if shouldDispatchKeyboardShortcut(keyboardEvent) then
+              dispatcher.unsafeRunAndForget(handleKeyboardShortcut(keyboardEvent))
 
           dom.document.addEventListener("keydown", listener)
           listener
@@ -219,7 +232,7 @@ object MediaPlayerApp extends IOWebApp:
       state.update(_.copy(dropActive = active))
 
     def clearNotice: IO[Unit] =
-      state.update(_.copy(notice = None))
+      cancelNoticeDismiss *> state.update(_.copy(notice = None))
 
     def copyDebugLog: IO[Unit] =
       state.get.flatMap { current =>
@@ -268,7 +281,7 @@ object MediaPlayerApp extends IOWebApp:
 
         state.update(_.copy(menuOpen = Some(name), chromeVisible = true)) *>
           logDebug(s"menu open: $name${if wasAlreadyOpen then " (already open)" else ""}") *>
-          (if openingTrackMenu && !wasAlreadyOpen then refreshPlayback(includeTracks = true).start.void else IO.unit)
+          (if openingTrackMenu && !wasAlreadyOpen then refreshPlayback(includeTracks = true) else IO.unit)
       }
 
     def closeMenus: IO[Unit] =
@@ -313,10 +326,10 @@ object MediaPlayerApp extends IOWebApp:
       state.get.flatMap(current => if current.playback.paused then play else pause)
 
     def play: IO[Unit] =
-      desiredPlayingRef.set(true) *> ShellBridge.playerPlay
+      ShellBridge.playerPlay
 
     def pause: IO[Unit] =
-      desiredPlayingRef.set(false) *> ShellBridge.playerPause
+      ShellBridge.playerPause
 
     def seekPercent(percent: Double): IO[Unit] =
       state.get.flatMap { current =>
@@ -451,40 +464,6 @@ object MediaPlayerApp extends IOWebApp:
         }
       }
 
-    private def playQuietly(video: dom.html.Video): IO[Unit] =
-      logDebug(
-        s"play requested src=${Option(video.currentSrc).getOrElse("")} readyState=${video.readyState} networkState=${video.networkState}"
-      ) *> {
-        video.play().asInstanceOf[js.UndefOr[js.Promise[Unit]]].toOption match
-          case None => logDebug("play returned no promise")
-          case Some(promise) =>
-            IO.fromFuture(IO(promise.toFuture)).attempt.flatMap {
-              case Right(_) =>
-                logDebug(s"play resolved currentSrc=${Option(video.currentSrc).getOrElse("")} paused=${video.paused}")
-              case Left(error) =>
-                val message = Option(error.getMessage).filter(_.nonEmpty).getOrElse(error.toString)
-                desiredPlayingRef.get.flatMap { desired =>
-                  logDebug(s"play rejected: $message") *>
-                    (if !desired && message.contains("interrupted by a call to pause") then IO.unit
-                     else
-                       showNotice(
-                         Notice(
-                           "Playback failed",
-                           Option(error.getMessage)
-                             .filter(_.nonEmpty)
-                             .getOrElse(
-                               "Chromium rejected playback. The media may be unsupported or autoplay may have been blocked."
-                             )
-                         ),
-                         None
-                       ))
-                }
-            }
-      }
-
-    private def videoElement: IO[Option[dom.html.Video]] =
-      IO(Option(dom.document.getElementById(playerVideoId)).map(_.asInstanceOf[dom.html.Video]))
-
     private def syncPlaybackPowerState(next: PlaybackPowerState): IO[Unit] =
       powerStateRef.modify { current =>
         if current.contains(next) then (current, false)
@@ -492,25 +471,6 @@ object MediaPlayerApp extends IOWebApp:
       }.flatMap { changed =>
         if changed then ShellBridge.setPlaybackState(next) else IO.unit
       }
-
-    private def mediaErrorMessage(video: dom.html.Video): String =
-      Option(video.error) match
-        case Some(error) =>
-          error.code match
-            case 1 => "Playback was aborted before the media could start."
-            case 2 => "A network error interrupted media loading."
-            case 3 => "Chromium could not decode this media. The codec or container is likely unsupported."
-            case 4 => "Chromium does not support this media source."
-            case _ => "The media element reported an unknown playback error."
-        case None => "The media element failed without exposing a detailed browser error."
-
-    private def reportVideoError(video: dom.html.Video): IO[Unit] =
-      logDebug(
-        s"media error code=${Option(video.error).map(_.code).getOrElse(0)} src=${Option(video.currentSrc).getOrElse("")}"
-      ) *> showNotice(Notice("Playback failed", s"${mediaErrorMessage(video)} Source: ${video.currentSrc}"), None)
-
-    private def shouldRetryPlay(video: dom.html.Video): Boolean =
-      video.paused || video.ended
 
     private def isSubtitleSelected(snapshot: PlaybackSnapshot, trackId: String): Boolean =
       snapshot.subtitleTracks.exists(track => track.id == trackId && track.selected)
@@ -566,267 +526,10 @@ object MediaPlayerApp extends IOWebApp:
         else current.copy(subtitleCandidates = current.subtitleCandidates :+ candidate)
       }
 
-    private def installPlaybackHooks(video: dom.html.Video): IO[Unit] =
-      IO {
-        val retryPlay =
-          js.Any
-            .fromFunction1((event: dom.Event) =>
-              dispatcher.unsafeRunAndForget(
-                desiredPlayingRef.get.flatMap { desiredPlaying =>
-                  ensureNativeAudioTrack(video) *>
-                    logDebug(
-                      s"${event.`type`} event readyState=${video.readyState} networkState=${video.networkState} " +
-                        s"size=${video.videoWidth}x${video.videoHeight} duration=${video.duration} " +
-                        s"audioTracks=${describeNativeAudioTracks(video)}"
-                    ) *> (if desiredPlaying && shouldRetryPlay(video) then playQuietly(video) else IO.unit)
-                }
-              )
-            )
-            .asInstanceOf[js.Function1[dom.Event, Unit]]
-        val logOnly =
-          js.Any
-            .fromFunction1((event: dom.Event) =>
-              dispatcher.unsafeRunAndForget(
-                logDebug(
-                  s"${event.`type`} event currentTime=${video.currentTime} paused=${video.paused} " +
-                    s"ended=${video.ended} size=${video.videoWidth}x${video.videoHeight} " +
-                    s"audioTracks=${describeNativeAudioTracks(video)}"
-                )
-              )
-            )
-            .asInstanceOf[js.Function1[dom.Event, Unit]]
-        val endedHandler =
-          js.Any
-            .fromFunction1((event: dom.Event) =>
-              dispatcher.unsafeRunAndForget(
-                desiredPlayingRef.set(false) *>
-                  logDebug(
-                    s"${event.`type`} event currentTime=${video.currentTime} paused=${video.paused} " +
-                      s"ended=${video.ended} size=${video.videoWidth}x${video.videoHeight} " +
-                      s"audioTracks=${describeNativeAudioTracks(video)}"
-                  )
-              )
-            )
-            .asInstanceOf[js.Function1[dom.Event, Unit]]
-        val reportError =
-          js.Any
-            .fromFunction1((_: dom.Event) => dispatcher.unsafeRunAndForget(reportVideoError(video)))
-            .asInstanceOf[js.Function1[dom.Event, Unit]]
-
-        video.onloadedmetadata = retryPlay
-        video.onloadeddata = logOnly
-        video.oncanplay = retryPlay
-        video.onplaying = logOnly
-        video.onpause = logOnly
-        video.onwaiting = logOnly
-        video.onstalled = logOnly
-        video.onseeking = logOnly
-        video.onseeked = logOnly
-        video.onended = endedHandler
-        video.asInstanceOf[js.Dynamic].updateDynamic("onerror")(reportError)
-      }
-
-    private def destroyCurrentMedia(video: dom.html.Video): IO[Unit] =
-      hlsRef.get.flatMap {
-        case Some(hls) => IO(hls.destroy()) *> hlsRef.set(None)
-        case None => IO.unit
-      } *> IO {
-        video.onloadedmetadata = null
-        video.onloadeddata = null
-        video.oncanplay = null
-        video.onplaying = null
-        video.onpause = null
-        video.onwaiting = null
-        video.onstalled = null
-        video.onseeking = null
-        video.onseeked = null
-        video.onended = null
-        video.asInstanceOf[js.Dynamic].updateDynamic("onerror")(null)
-        val tracks = dom.document.querySelectorAll(s"#$playerVideoId track")
-        (0 until tracks.length).foreach(index => tracks(index).parentNode.removeChild(tracks(index)))
-        video.pause()
-        video.removeAttribute("src")
-        video.load()
-      }
-
     private def loadSource(item: SourceItem): IO[Unit] =
-      desiredPlayingRef.set(true) *>
-        logDebug(
-          s"load source type=${item.sourceType} path=${item.path.getOrElse("-")} playbackUrl=${item.playbackUrl.take(180)}"
-        ) *> ShellBridge.setPlayerVisible(true) *> ShellBridge.loadPlayerItem(item) *> IO.sleep(120.millis) *> refreshPlayback(includeTracks = true)
-
-    private def loadHls(video: dom.html.Video, item: SourceItem): IO[Unit] =
-      val compatibilityHls = item.sourceType == "local-compat-hls"
-      val xhrSetup = js.Any.fromFunction2((xhr: js.Dynamic, _: js.Any) =>
-        item.requestHeaders.foreach { case (name, value) =>
-          xhr.setRequestHeader(name, value)
-        }
-      ).asInstanceOf[js.Function2[js.Dynamic, js.Any, Unit]]
-
-      val config = js.Dynamic.literal(enableWorker = true)
-      if item.requestHeaders.nonEmpty then config.updateDynamic("xhrSetup")(xhrSetup)
-      if compatibilityHls then
-        config.updateDynamic("autoStartLoad")(false)
-        config.updateDynamic("startPosition")(0d)
-        config.updateDynamic("lowLatencyMode")(false)
-        config.updateDynamic("liveSyncMode")("buffered")
-        config.updateDynamic("liveSyncDurationCount")(10)
-        config.updateDynamic("liveMaxLatencyDurationCount")(Double.PositiveInfinity)
-        config.updateDynamic("maxBufferLength")(120d)
-        config.updateDynamic("backBufferLength")(90d)
-
-      hlsRef.set(None) *> IO {
-        val hls = new Hls(config)
-        dispatcher.unsafeRunAndForget(hlsRef.set(Some(hls)))
-        hls.on(
-          Hls.Events.selectDynamic("MANIFEST_PARSED").toString,
-          js.Any
-            .fromFunction2((_: js.Any, _: js.Any) =>
-              dispatcher.unsafeRunAndForget(
-                (if compatibilityHls then
-                   logDebug("compatibility hls manifest parsed; forcing start at 0") *>
-                     IO {
-                       hls.startLoad(0d)
-                       video.currentTime = 0d
-                     }
-                 else IO.unit) *> playQuietly(video)
-              )
-            )
-            .asInstanceOf[js.Function2[js.Any, js.Any, Unit]]
-        )
-        hls.attachMedia(video)
-        hls.loadSource(item.playbackUrl)
-      }
-
-    private def setTextTrackMode(textTrack: dom.TextTrack, mode: String): Unit =
-      try textTrack.asInstanceOf[js.Dynamic].updateDynamic("mode")(mode)
-      catch case _: Throwable => ()
-
-    private def textTrackFor(domTrack: dom.html.Element): Option[dom.TextTrack] =
-      domTrack.asInstanceOf[js.Dynamic].selectDynamic("track").asInstanceOf[js.UndefOr[dom.TextTrack]].toOption
-
-    private def nativeAudioTracks(video: dom.html.Video): Option[js.Array[js.Dynamic]] =
-      video.asInstanceOf[js.Dynamic].selectDynamic("audioTracks").asInstanceOf[js.UndefOr[js.Array[js.Dynamic]]].toOption
-
-    private def nativeAudioTrackEnabled(track: js.Dynamic): Boolean =
-      track.selectDynamic("enabled").asInstanceOf[js.UndefOr[Boolean]].toOption.getOrElse(false)
-
-    private def nativeAudioTrackLabel(track: js.Dynamic, index: Int): String =
-      Option(track.selectDynamic("label").asInstanceOf[js.UndefOr[String]].toOption)
-        .flatten
-        .orElse(Option(track.selectDynamic("language").asInstanceOf[js.UndefOr[String]].toOption).flatten)
-        .orElse(Option(track.selectDynamic("kind").asInstanceOf[js.UndefOr[String]].toOption).flatten)
-        .filter(_.nonEmpty)
-        .getOrElse(s"Audio ${index + 1}")
-
-    private def describeNativeAudioTracks(video: dom.html.Video): String =
-      nativeAudioTracks(video)
-        .map(_.zipWithIndex.toList.map { case (track, index) =>
-          s"${index}:${nativeAudioTrackLabel(track, index)}:${if nativeAudioTrackEnabled(track) then "on" else "off"}"
-        }.mkString("[", ", ", "]"))
-        .getOrElse("[]")
-
-    private def ensureNativeAudioTrack(video: dom.html.Video): IO[Unit] =
-      IO {
-        nativeAudioTracks(video).foreach { tracks =>
-          val indexedTracks = tracks.zipWithIndex.toList
-          if indexedTracks.nonEmpty && indexedTracks.forall((track, _) => !nativeAudioTrackEnabled(track)) then
-            val preferred =
-              indexedTracks.find { case (track, _) =>
-                track.selectDynamic("default").asInstanceOf[js.UndefOr[Boolean]].toOption.getOrElse(false)
-              }.orElse(indexedTracks.headOption)
-
-            preferred.foreach { case (track, _) =>
-              track.updateDynamic("enabled")(true)
-            }
-        }
-      }
-
-    private def readTextTrackLabel(textTrack: dom.TextTrack, fallback: String): String =
-      try Option(textTrack.label).filter(_.nonEmpty).getOrElse(fallback)
-      catch case _: Throwable => fallback
-
-    private def isTextTrackShowing(textTrack: dom.TextTrack): Boolean =
-      try textTrack.asInstanceOf[js.Dynamic].selectDynamic("mode").asInstanceOf[String] == dom.TextTrackMode.showing
-      catch case _: Throwable => false
-
-    private def buildSnapshot(video: dom.html.Video, activeHls: Option[Hls]): PlaybackSnapshot =
-      val audioTracks =
-        activeHls.filter(_.audioTracks.length > 0).map { hls =>
-          hls.audioTracks.zipWithIndex.toList.map { case (track, index) =>
-            TrackInfo(
-              id = s"hls-audio-$index",
-              label = Option(track.selectDynamic("name").asInstanceOf[js.UndefOr[String]].toOption)
-                .flatten
-                .orElse(Option(track.selectDynamic("lang").asInstanceOf[js.UndefOr[String]].toOption).flatten)
-                .getOrElse(s"Audio ${index + 1}"),
-              kind = "audio",
-              selected = hls.audioTrack == index
-            )
-          }
-        }.getOrElse {
-          nativeAudioTracks(video)
-            .map(_.zipWithIndex.toList.map { case (track, index) =>
-              TrackInfo(
-                id = s"native-audio-$index",
-                label = nativeAudioTrackLabel(track, index),
-                kind = "audio",
-                selected = nativeAudioTrackEnabled(track)
-              )
-            })
-            .getOrElse(Nil)
-        }
-
-      val subtitleTracks =
-        activeHls.filter(_.subtitleTracks.length > 0).map { hls =>
-          TrackInfo("subtitle-off", "Subtitles Off", "subtitle", hls.subtitleTrack == -1) ::
-            hls.subtitleTracks.zipWithIndex.toList.map { case (track, index) =>
-              TrackInfo(
-                id = s"hls-subtitle-$index",
-                label =
-                  Option(track.selectDynamic("name").asInstanceOf[js.UndefOr[String]].toOption).flatten
-                    .orElse(Option(track.selectDynamic("lang").asInstanceOf[js.UndefOr[String]].toOption).flatten)
-                    .getOrElse(s"Subtitle ${index + 1}"),
-                kind = "subtitle",
-                selected = hls.subtitleTrack == index
-              )
-            }
-        }.getOrElse {
-          val domTracks = dom.document.querySelectorAll(s"#$playerVideoId track")
-          val nativeTracks = (0 until domTracks.length).toList.flatMap { index =>
-            val domTrack = domTracks(index).asInstanceOf[dom.html.Element]
-            textTrackFor(domTrack).map { textTrack =>
-              val id =
-                Option(domTrack).flatMap(node => Option(node.getAttribute("data-track-id"))).getOrElse(s"native-subtitle-$index")
-              TrackInfo(
-                id = id,
-                label = readTextTrackLabel(textTrack, s"Subtitle ${index + 1}"),
-                kind = "subtitle",
-                selected = isTextTrackShowing(textTrack)
-              )
-            }
-          }
-          TrackInfo("subtitle-off", "Subtitles Off", "subtitle", nativeTracks.forall(!_.selected)) :: nativeTracks
-        }
-
-      val buffered =
-        if video.duration.isNaN() || video.duration <= 0 || video.buffered.length == 0 then 0d
-        else (0 until video.buffered.length).map(video.buffered.end).max / video.duration
-
-      PlaybackSnapshot(
-        active = video.currentSrc.nonEmpty,
-        currentTime = if video.currentTime.isNaN() then 0d else video.currentTime,
-        duration = if video.duration.isNaN() then 0d else video.duration,
-        paused = video.paused,
-        muted = video.muted,
-        volume = video.volume,
-        seekable = video.seekable.length > 0,
-        fullscreen = dom.document.fullscreenElement != null,
-        ended = video.ended,
-        buffered = buffered,
-        audioTracks = audioTracks,
-        subtitleTracks = subtitleTracks
-      )
+      logDebug(
+        s"load source type=${item.sourceType} path=${item.path.getOrElse("-")} playbackUrl=${item.playbackUrl.take(180)}"
+      ) *> ShellBridge.setPlayerVisible(true) *> ShellBridge.loadPlayerItem(item) *> IO.sleep(120.millis) *> refreshPlayback(includeTracks = true)
 
     private def mergeSnapshotTracks(current: PlaybackSnapshot, snapshot: PlaybackSnapshot, includeTracks: Boolean): PlaybackSnapshot =
       if includeTracks then snapshot
@@ -900,11 +603,10 @@ object MediaPlayerApp extends IOWebApp:
     for
       state <- Resource.eval(SignallingRef[IO].of(AppState.initial))
       menuState <- Resource.eval(SignallingRef[IO].of(MenuSnapshot.empty))
-      hlsRef <- Resource.eval(Ref.of[IO, Option[Hls]](None))
+      noticeDismissRef <- Resource.eval(Ref.of[IO, Option[FiberIO[Unit]]](None))
       powerStateRef <- Resource.eval(Ref.of[IO, Option[PlaybackPowerState]](None))
-      desiredPlayingRef <- Resource.eval(Ref.of[IO, Boolean](false))
       dispatcher <- Dispatcher.parallel[IO]
-      controller = Controller(state, menuState, hlsRef, powerStateRef, desiredPlayingRef, dispatcher)
+      controller = Controller(state, menuState, noticeDismissRef, powerStateRef, dispatcher)
       _ <- controller.start
       root <- div(
         cls <-- state.map { current =>
@@ -928,7 +630,7 @@ object MediaPlayerApp extends IOWebApp:
   private def titleBar(state: SignallingRef[IO, AppState], controller: Controller) =
     div(
       cls <-- state.map(current =>
-        List("titlebar", if current.screen == Screen.Home || current.chromeVisible then "visible" else "hidden")
+        List("titlebar", if current.screen == Screen.Home then "visible" else "hidden")
       ),
       div(
         cls := "titlebar-inner",
@@ -965,6 +667,32 @@ object MediaPlayerApp extends IOWebApp:
             state.map(current =>
               currentTorrentStatus(current).map(_.phase).getOrElse("Ready")
             )
+          )
+        )
+      )
+    )
+
+  private def playerTitleBar(state: SignallingRef[IO, AppState], controller: Controller) =
+    div(
+      cls := "player-titlebar",
+      div(
+        cls := "player-titlebar-group",
+        div(
+          cls := "player-title-copy",
+          div(cls := "player-titlebar-kicker", "Metals Media"),
+          div(
+            cls := "player-titlebar-name",
+            state.map(current => activeItem(current).map(_.name).getOrElse("Now Playing"))
+          )
+        )
+      ),
+      div(
+        cls := "player-titlebar-group",
+        span(
+          cls := "status-pill",
+          hidden <-- state.map(_.torrentStatuses.isEmpty),
+          state.map(current =>
+            currentTorrentStatus(current).map(_.phase).getOrElse("Ready")
           )
         )
       )
@@ -1113,6 +841,7 @@ object MediaPlayerApp extends IOWebApp:
         cls <-- state.map(current => List("player-overlay", if current.chromeVisible then "visible" else "hidden")),
         div(
           cls := "overlay-top",
+          playerTitleBar(state, controller),
           div(
             cls := "overlay-meta",
             div(cls := "overlay-title", state.map(current => activeItem(current).map(_.name).getOrElse("Nothing selected"))),
@@ -1125,7 +854,7 @@ object MediaPlayerApp extends IOWebApp:
                     current.probes
                       .get(item.id)
                       .map(probe => s"${item.sourceType} • ${probe.formatName.getOrElse("Unknown format")}")
-                      .orElse(Some(s"${item.sourceType} • ${current.playback.audioTracks.size} audio track(s)"))
+                      .orElse(Some(s"${item.sourceType} • ${current.playback.audioTracks.size} audio"))
                   ))
                   .getOrElse("Pick an item from the playlist to start playback.")
               }
@@ -1134,9 +863,12 @@ object MediaPlayerApp extends IOWebApp:
         ),
         div(
           cls := "overlay-bottom",
-          timelineCard(state, controller),
-          audioMenu(state, menuState, controller),
-          subtitleMenu(state, menuState, controller)
+          div(
+            cls := "player-overlay-panel",
+            timelineCard(state, controller),
+            audioMenu(state, menuState, controller),
+            subtitleMenu(state, menuState, controller)
+          )
         )
       )
     )
@@ -1236,6 +968,24 @@ object MediaPlayerApp extends IOWebApp:
         div(
           cls := "player-cluster player-cluster-tools",
           button(
+            cls := "icon-button tool-button",
+            onClick(controller.goHome),
+            span(cls := "icon-glyph icon-home"),
+            span(cls := "sr-only", "Home")
+          ),
+          button(
+            cls := "icon-button tool-button",
+            onClick(controller.openMediaFiles),
+            span(cls := "icon-glyph icon-folder"),
+            span(cls := "sr-only", "Open Files")
+          ),
+          button(
+            cls := "icon-button tool-button",
+            onClick(controller.openUrlModal),
+            span(cls := "icon-glyph icon-link"),
+            span(cls := "sr-only", "Open URL")
+          ),
+          button(
             cls <-- state.map(current =>
               List(
                 "icon-button",
@@ -1330,7 +1080,7 @@ object MediaPlayerApp extends IOWebApp:
       children <-- menuState.map(_.audioTracks.map { track =>
         button(
           cls := (if track.selected then "menu-item selected" else "menu-item"),
-          onMouseDown --> (_.evalMap(event => IO(event.stopPropagation) *> controller.selectAudio(track.id) *> controller.closeMenus).drain),
+          onMouseDown --> (_.evalMap(event => IO(event.stopPropagation) *> controller.closeMenus *> controller.selectAudio(track.id)).drain),
           track.label
         )
       })
@@ -1355,20 +1105,20 @@ object MediaPlayerApp extends IOWebApp:
         val loadSubtitleAction =
           button(
             cls := "menu-item menu-item-secondary",
-            onMouseDown --> (_.evalMap(event => IO(event.stopPropagation) *> controller.openSubtitleDialog *> controller.closeMenus).drain),
+            onMouseDown --> (_.evalMap(event => IO(event.stopPropagation) *> controller.closeMenus *> controller.openSubtitleDialog).drain),
             "Load Subtitle…"
           )
         val attachedTracks = current.subtitleTracks.map { track =>
           button(
             cls := (if track.selected then "menu-item selected" else "menu-item"),
-            onMouseDown --> (_.evalMap(event => IO(event.stopPropagation) *> controller.selectSubtitle(track.id) *> controller.closeMenus).drain),
+            onMouseDown --> (_.evalMap(event => IO(event.stopPropagation) *> controller.closeMenus *> controller.selectSubtitle(track.id)).drain),
             track.label
           )
         }
         val candidates = current.subtitleCandidates.map { candidate =>
           button(
             cls := "menu-item menu-item-secondary",
-            onMouseDown --> (_.evalMap(event => IO(event.stopPropagation) *> controller.attachSubtitleCandidate(candidate) *> controller.closeMenus).drain),
+            onMouseDown --> (_.evalMap(event => IO(event.stopPropagation) *> controller.closeMenus *> controller.attachSubtitleCandidate(candidate)).drain),
             s"Attach ${candidate.name}"
           )
         }
@@ -1398,7 +1148,9 @@ object MediaPlayerApp extends IOWebApp:
 
   private def debugConsole(state: SignallingRef[IO, AppState], controller: Controller) =
     div(
-      hidden <-- state.map(current => current.debugLog.isEmpty || current.screen == Screen.Player),
+      hidden <-- state.map(current =>
+        !current.debugUiEnabled || current.debugLog.isEmpty || current.screen == Screen.Player
+      ),
       cls := "debug-console",
       onClick(controller.copyDebugLog),
       div(cls := "debug-console-title", "Debug Log • Click To Copy"),
