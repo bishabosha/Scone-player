@@ -13,8 +13,9 @@
     "dev:electron": "wait-on tcp:127.0.0.1:5173 file:electron/generated/dev/shell/main.js file:electron/generated/dev/preload/main.js file:electron/native/build/Release/backend_player.node file:target/scala-3.8.2/metals-media-player-fastopt/main.js && electron electron/main.mjs",
     "dev": "npm run dev:prepare && concurrently -k -n sbt,vite,electron -c blue,green,yellow \"npm:dev:scalajs\" \"npm:dev:vite\" \"npm:dev:electron\"",
     "build": "npm run native:build && sbt --client fullLinkAll && vite build",
+    "package:mac": "PYTHON=/usr/bin/python3 npm run build && PYTHON=/usr/bin/python3 electron-builder --mac dir",
     "start": "npm run dev",
-    "dist": "npm run build && electron-builder"
+    "dist": "PYTHON=/usr/bin/python3 npm run build && PYTHON=/usr/bin/python3 electron-builder"
   },
   "dependencies": {
     "removed-package": "^5.3.0",
