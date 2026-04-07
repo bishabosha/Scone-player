@@ -81,6 +81,45 @@ object ChildProcessModule extends js.Object
 @JSImport("node:url", JSImport.Namespace)
 object UrlModule extends js.Object
 
+@js.native
+trait NativePlayerTrack extends js.Object:
+  val id: Int = js.native
+  val label: String = js.native
+  val selected: Boolean = js.native
+
+@js.native
+trait NativePlayerSnapshotValue extends js.Object:
+  val active: Boolean = js.native
+  val currentTime: Double = js.native
+  val duration: Double = js.native
+  val paused: Boolean = js.native
+  val muted: Boolean = js.native
+  val volume: Double = js.native
+  val seekable: Boolean = js.native
+  val ended: Boolean = js.native
+  val buffered: Double = js.native
+  val audioTracks: js.UndefOr[js.Array[NativePlayerTrack]] = js.native
+  val subtitleTracks: js.UndefOr[js.Array[NativePlayerTrack]] = js.native
+
+@js.native
+trait NativePlayerAddon extends js.Object:
+  def attach(handle: js.Any): Unit = js.native
+  def syncToHost(): Unit = js.native
+  def dispose(): Unit = js.native
+  def setVisible(visible: Boolean): Unit = js.native
+  def load(specJson: String): Unit = js.native
+  def play(): Unit = js.native
+  def pause(): Unit = js.native
+  def stop(): Unit = js.native
+  def seekRelative(deltaSeconds: Double): Unit = js.native
+  def setTime(seconds: Double): Unit = js.native
+  def setVolume(volume: Double): Unit = js.native
+  def setMuted(muted: Boolean): Unit = js.native
+  def selectAudio(trackId: Int): Unit = js.native
+  def selectSubtitle(trackId: Int): Unit = js.native
+  def addSubtitle(uri: String): Unit = js.native
+  def snapshot(includeTracks: Boolean): NativePlayerSnapshotValue = js.native
+
 final case class TorrentSession(
     sessionId: String,
     torrent: js.Dynamic,
@@ -275,7 +314,7 @@ object ElectronShellMain extends IOApp.Simple:
     private val dialog = ElectronModule.dialog
     private val menu = ElectronModule.Menu
     private val powerSaveBlocker = ElectronModule.powerSaveBlocker
-    private val nativePlayer = js.Dynamic.global.selectDynamic("__nativePlayer")
+    private val nativeAddon = js.Dynamic.global.selectDynamic("__backendAddon").asInstanceOf[NativePlayerAddon]
 
     private val rendererReady = Ref.unsafe[IO, Boolean](false)
     private val pendingLaunchInputs = Ref.unsafe[IO, List[String]](Nil)
@@ -293,6 +332,8 @@ object ElectronShellMain extends IOApp.Simple:
     private var localMediaBaseUrl: Option[String] = None
     private var compatibilitySessions: Map[String, CompatibilitySession] = Map.empty
     private var compatibilitySourceIndex: Map[String, String] = Map.empty
+    private var attachedWindow: Option[js.Dynamic] = None
+    private var attachedListeners: List[() => Unit] = Nil
 
     private def enqueueCallback(effect: IO[Unit]): Unit =
       dispatcher.unsafeRunAndForget(callbackQueue.offer(effect))
@@ -326,81 +367,183 @@ object ElectronShellMain extends IOApp.Simple:
     private def withMainWindow[A](label: String)(use: js.Dynamic => A): IO[A] =
       IO.fromOption(mainWindow)(new RuntimeException(s"$label requires an open application window.")).map(use)
 
-    private def readTrackInfos(dynamic: js.Dynamic, field: String): List[TrackInfo] =
-      dynamic
-        .selectDynamic(field)
-        .asInstanceOf[js.UndefOr[js.Array[js.Dynamic]]]
-        .toOption
-        .map(_.toList.map { track =>
-          TrackInfo(
-            id = track.selectDynamic("id").asInstanceOf[String],
-            label = track.selectDynamic("label").asInstanceOf[String],
-            kind = track.selectDynamic("kind").asInstanceOf[String],
-            selected = track.selectDynamic("selected").asInstanceOf[Boolean]
-          )
-        })
-        .getOrElse(Nil)
+    private def clearAttachedListeners(): Unit =
+      attachedListeners.foreach(_.apply())
+      attachedListeners = Nil
 
-    private def decodePlaybackSnapshot(dynamic: js.Dynamic): PlaybackSnapshot =
+    private def syncNativePlayerToHost(): Unit =
+      try nativeAddon.syncToHost()
+      catch case _: Throwable => ()
+
+    private def bindNativeWindowEvent(window: js.Dynamic, eventName: String): Unit =
+      val listener =
+        js.Any.fromFunction0(() => syncNativePlayerToHost()).asInstanceOf[js.Function0[Unit]]
+      window.on(eventName, listener)
+      attachedListeners = (() => window.removeListener(eventName, listener)) :: attachedListeners
+
+    private def ensureNativePlayerAttached(window: js.Dynamic): IO[Unit] =
+      IO {
+        if window == null then
+          throw new RuntimeException("A BrowserWindow is required for native playback.")
+
+        val alreadyAttached =
+          attachedWindow.exists(current =>
+            current.selectDynamic("id").asInstanceOf[Int] == window.selectDynamic("id").asInstanceOf[Int]
+          )
+
+        if !alreadyAttached then
+          clearAttachedListeners()
+          nativeAddon.attach(window.getNativeWindowHandle())
+          attachedWindow = Some(window)
+          bindNativeWindowEvent(window, "resize")
+          bindNativeWindowEvent(window, "enter-full-screen")
+          bindNativeWindowEvent(window, "leave-full-screen")
+          bindNativeWindowEvent(window, "show")
+          syncNativePlayerToHost()
+      }
+
+    private def withAttachedNativeWindow[A](label: String)(use: js.Dynamic => IO[A]): IO[A] =
+      withMainWindow(label)(identity).flatMap(window => ensureNativePlayerAttached(window) *> use(window))
+
+    private def normalizeHeaders(headers: Map[String, String]): Map[String, String] =
+      headers.iterator.map { case (name, value) => name.toLowerCase -> value }.toMap
+
+    private def sourceTarget(item: SourceItem): (String, String) =
+      item.path.filter(_.nonEmpty) match
+        case Some(path) => "path" -> path
+        case None =>
+          val target =
+            Option(item.playbackUrl)
+              .filter(_.nonEmpty)
+              .orElse(item.uri.filter(_.nonEmpty))
+              .getOrElse(throw new RuntimeException("No playable target was provided for the native player."))
+          "url" -> target
+
+    private def mediaOptions(item: SourceItem): List[String] =
+      val headers = normalizeHeaders(item.requestHeaders)
+      val isLocal = item.path.exists(_.nonEmpty)
+      List(
+        Some(":no-video-title-show"),
+        Some(":sub-margin=120"),
+        Some(if isLocal then ":file-caching=300" else ":network-caching=1000"),
+        headers.get("user-agent").map(value => s":http-user-agent=$value"),
+        headers.get("referer").orElse(headers.get("referrer")).map(value => s":http-referrer=$value"),
+        headers.get("cookie").map(value => s":http-cookies=$value")
+      ).flatten
+
+    private def subtitleUris(item: SourceItem): List[String] =
+      item.subtitleCandidates.iterator
+        .flatMap(candidate => Option(candidate.sourceUrl).filter(_.nonEmpty))
+        .toList
+        .distinct
+
+    private def trackInfos(
+        tracks: js.UndefOr[js.Array[NativePlayerTrack]],
+        prefix: String,
+        kind: String
+    ): List[TrackInfo] =
+      tracks.toOption.toList.flatMap(_.toList.map { track =>
+        TrackInfo(
+          id = s"$prefix${track.id}",
+          label = track.label,
+          kind = kind,
+          selected = track.selected
+        )
+      })
+
+    private def decodePlaybackSnapshot(snapshot: NativePlayerSnapshotValue, window: js.Dynamic): PlaybackSnapshot =
+      val audioTracks = trackInfos(snapshot.audioTracks, "backend-audio-", "audio")
+      val subtitleTracks = trackInfos(snapshot.subtitleTracks, "backend-subtitle-", "subtitle")
+      val subtitlesEnabled = subtitleTracks.exists(_.selected)
+
       PlaybackSnapshot(
-        active = dynamic.selectDynamic("active").asInstanceOf[Boolean],
-        currentTime = dynamic.selectDynamic("currentTime").asInstanceOf[Double],
-        duration = dynamic.selectDynamic("duration").asInstanceOf[Double],
-        paused = dynamic.selectDynamic("paused").asInstanceOf[Boolean],
-        muted = dynamic.selectDynamic("muted").asInstanceOf[Boolean],
-        volume = dynamic.selectDynamic("volume").asInstanceOf[Double],
-        seekable = dynamic.selectDynamic("seekable").asInstanceOf[Boolean],
-        fullscreen = dynamic.selectDynamic("fullscreen").asInstanceOf[Boolean],
-        ended = dynamic.selectDynamic("ended").asInstanceOf[Boolean],
-        buffered = dynamic.selectDynamic("buffered").asInstanceOf[Double],
-        audioTracks = readTrackInfos(dynamic, "audioTracks"),
-        subtitleTracks = readTrackInfos(dynamic, "subtitleTracks")
+        active = snapshot.active,
+        currentTime = snapshot.currentTime,
+        duration = snapshot.duration,
+        paused = snapshot.paused,
+        muted = snapshot.muted,
+        volume = snapshot.volume,
+        seekable = snapshot.seekable,
+        fullscreen = window.isFullScreen().asInstanceOf[Boolean],
+        ended = snapshot.ended,
+        buffered = snapshot.buffered,
+        audioTracks = audioTracks,
+        subtitleTracks =
+          TrackInfo("subtitle-off", "Subtitles Off", "subtitle", selected = !subtitlesEnabled) :: subtitleTracks
       )
 
+    private def parseTrackId(trackId: String, prefix: String): Option[Int] =
+      trackId.stripPrefix(prefix).toIntOption
+
     private def attachNativePlayer(window: js.Dynamic): IO[Unit] =
-      IO(nativePlayer.attachWindow(window)).void
+      ensureNativePlayerAttached(window)
 
     private def disposeNativePlayer: IO[Unit] =
-      IO(nativePlayer.dispose()).void
+      IO {
+        clearAttachedListeners()
+        attachedWindow = None
+        nativeAddon.dispose()
+      }.void
 
     private def setNativePlayerVisible(visible: Boolean): IO[Unit] =
-      withMainWindow("Setting native player visibility")(window => nativePlayer.setVisible(window, visible)).void
+      withAttachedNativeWindow("Setting native player visibility") { _ =>
+        IO {
+          if visible then syncNativePlayerToHost()
+          nativeAddon.setVisible(visible)
+        }.void
+      }
 
     private def loadNativeItem(raw: String): IO[Unit] =
-      withMainWindow("Loading native media")(window => nativePlayer.loadItem(window, raw)).void
+      decodeIO[SourceItem](raw).flatMap { item =>
+        withAttachedNativeWindow("Loading native media") { _ =>
+          IO {
+            val (targetType, target) = sourceTarget(item)
+            val spec = js.Dynamic.literal(
+              targetType = targetType,
+              target = target,
+              options = mediaOptions(item).toJSArray,
+              subtitleUris = subtitleUris(item).toJSArray
+            )
+            nativeAddon.load(js.JSON.stringify(spec))
+          }.void
+        }
+      }
 
     private def nativePlayerPlay: IO[Unit] =
-      IO(nativePlayer.play()).void
+      IO(nativeAddon.play()).void
 
     private def nativePlayerPause: IO[Unit] =
-      IO(nativePlayer.pause()).void
+      IO(nativeAddon.pause()).void
 
     private def nativePlayerSeekRelative(deltaSeconds: Double): IO[Unit] =
-      IO(nativePlayer.seekRelative(deltaSeconds)).void
+      IO(nativeAddon.seekRelative(deltaSeconds)).void
 
     private def nativePlayerSetTime(seconds: Double): IO[Unit] =
-      IO(nativePlayer.setTime(seconds)).void
+      IO(nativeAddon.setTime(seconds)).void
 
     private def nativePlayerSetVolume(volume: Double): IO[Unit] =
-      IO(nativePlayer.setVolume(volume)).void
+      IO(nativeAddon.setVolume(volume)).void
 
     private def nativePlayerSetMuted(muted: Boolean): IO[Unit] =
-      IO(nativePlayer.setMuted(muted)).void
+      IO(nativeAddon.setMuted(muted)).void
 
     private def nativePlayerSelectAudio(trackId: String): IO[Unit] =
-      IO(nativePlayer.selectAudio(trackId)).void
+      parseTrackId(trackId, "backend-audio-").fold(IO.unit)(track => IO(nativeAddon.selectAudio(track)).void)
 
     private def nativePlayerSelectSubtitle(trackId: String): IO[Unit] =
-      IO(nativePlayer.selectSubtitle(trackId)).void
+      if trackId == "subtitle-off" then IO(nativeAddon.selectSubtitle(-1)).void
+      else parseTrackId(trackId, "backend-subtitle-").fold(IO.unit)(track => IO(nativeAddon.selectSubtitle(track)).void)
 
     private def nativePlayerAddSubtitle(raw: String): IO[Unit] =
-      IO(nativePlayer.addSubtitle(raw)).void
+      decodeIO[SubtitleCandidate](raw).flatMap(candidate =>
+        Option(candidate.sourceUrl).filter(_.nonEmpty).fold(IO.unit)(uri => IO(nativeAddon.addSubtitle(uri)).void)
+      )
 
     private def nativePlayerSnapshot(includeTracks: Boolean): IO[PlaybackSnapshot] =
       mainWindow match
         case None => IO.pure(emptyPlaybackSnapshot)
         case Some(window) =>
-          IO(decodePlaybackSnapshot(nativePlayer.snapshot(window, includeTracks).asInstanceOf[js.Dynamic]))
+          ensureNativePlayerAttached(window) *> IO(decodePlaybackSnapshot(nativeAddon.snapshot(includeTracks), window))
 
     private def toggleWindowFullscreen: IO[Unit] =
       IO {
@@ -496,8 +639,7 @@ object ElectronShellMain extends IOApp.Simple:
               enqueueCallback(
                 IO {
                   mainWindow = None
-                  nativePlayer.dispose()
-                } *> rendererReady.set(false)
+                } *> disposeNativePlayer *> rendererReady.set(false)
               )
             )
             .asInstanceOf[js.Function0[Unit]]

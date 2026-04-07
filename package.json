@@ -42,7 +42,6 @@
     "files": [
       "dist/**/*",
       "electron/main.mjs",
-      "electron/native-player.mjs",
       "electron/generated/**/*",
       "electron/native/build/Release/backend_player.node",
       "package.json",
