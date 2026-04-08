@@ -931,6 +931,21 @@ object MediaPlayerApp extends IOWebApp:
         }
       ),
       div(
+        cls := "timeline-status",
+        span(
+          cls := "timeline-times",
+          state.map { current =>
+            val torrentHint =
+              currentTorrentStatus(current)
+                .filter(_.availableRanges.nonEmpty)
+                .map(status => f" • ${status.availableRanges.map(_.end).maxOption.getOrElse(0d) * 100d}%.0f%% ready")
+                .getOrElse("")
+
+            s"${formatTime(current.playback.currentTime)} / ${formatTime(current.playback.duration)}$torrentHint"
+          }
+        )
+      ),
+      div(
         cls := "player-control-strip",
         div(
           cls := "player-cluster player-cluster-main",
@@ -965,21 +980,6 @@ object MediaPlayerApp extends IOWebApp:
             onClick(controller.seekRelative(10)),
             span(cls := "icon-glyph icon-forward"),
             span(cls := "sr-only", "Forward 10 seconds")
-          )
-        ),
-        div(
-          cls := "timeline-status",
-          span(
-            cls := "timeline-times",
-            state.map { current =>
-              val torrentHint =
-                currentTorrentStatus(current)
-                  .filter(_.availableRanges.nonEmpty)
-                  .map(status => f" • ${status.availableRanges.map(_.end).maxOption.getOrElse(0d) * 100d}%.0f%% ready")
-                  .getOrElse("")
-
-              s"${formatTime(current.playback.currentTime)} / ${formatTime(current.playback.duration)}$torrentHint"
-            }
           )
         ),
         div(
