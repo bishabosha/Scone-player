@@ -471,6 +471,9 @@ object ElectronShellMain extends IOApp.Simple:
     private def nativePlayerPause: IO[Unit] =
       IO(nativeAddon.pause()).void
 
+    private def nativePlayerStop: IO[Unit] =
+      IO(nativeAddon.stop()).void
+
     private def nativePlayerSeekRelative(deltaSeconds: Double): IO[Unit] =
       IO(nativeAddon.seekRelative(deltaSeconds)).void
 
@@ -762,6 +765,7 @@ object ElectronShellMain extends IOApp.Simple:
       handle1[String]("player:load-item")(raw => loadNativeItem(raw).as("true"))
       handle0("player:play")(nativePlayerPlay.as("true"))
       handle0("player:pause")(nativePlayerPause.as("true"))
+      handle0("player:stop")(nativePlayerStop.as("true"))
       handle1[Double]("player:seek-relative")(deltaSeconds => nativePlayerSeekRelative(deltaSeconds).as("true"))
       handle1[Double]("player:set-time")(seconds => nativePlayerSetTime(seconds).as("true"))
       handle1[Double]("player:set-volume")(volume => nativePlayerSetVolume(volume).as("true"))

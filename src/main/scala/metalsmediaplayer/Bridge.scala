@@ -70,6 +70,9 @@ object ShellBridge:
   def playerPause: IO[Unit] =
     promiseToIO(mediaShell.playerPause().asInstanceOf[js.Promise[js.Any]]).void
 
+  def playerStop: IO[Unit] =
+    promiseToIO(mediaShell.playerStop().asInstanceOf[js.Promise[js.Any]]).void
+
   def playerSeekRelative(deltaSeconds: Double): IO[Unit] =
     promiseToIO(mediaShell.playerSeekRelative(deltaSeconds).asInstanceOf[js.Promise[js.Any]]).void
 

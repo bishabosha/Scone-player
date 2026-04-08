@@ -37,6 +37,7 @@ object PreloadMain:
       ElectronModule.ipcRenderer.invoke("player:load-item", itemJson)),
     playerPlay = js.Any.fromFunction0(() => ElectronModule.ipcRenderer.invoke("player:play")),
     playerPause = js.Any.fromFunction0(() => ElectronModule.ipcRenderer.invoke("player:pause")),
+    playerStop = js.Any.fromFunction0(() => ElectronModule.ipcRenderer.invoke("player:stop")),
     playerSeekRelative = js.Any.fromFunction1((deltaSeconds: Double) =>
       ElectronModule.ipcRenderer.invoke("player:seek-relative", deltaSeconds)),
     playerSetTime = js.Any.fromFunction1((seconds: Double) =>

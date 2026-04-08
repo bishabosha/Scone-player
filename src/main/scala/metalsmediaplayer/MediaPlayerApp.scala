@@ -286,8 +286,17 @@ object MediaPlayerApp extends IOWebApp:
       }
 
     def goHome: IO[Unit] =
-      pause *> ShellBridge.setPlayerVisible(false) *>
-        state.update(_.copy(screen = Screen.Home, chromeVisible = true, menuOpen = None)) *>
+      ShellBridge.playerStop *>
+        state.update(
+          _.copy(
+            screen = Screen.Home,
+            activeId = None,
+            playback = AppState.emptyPlayback,
+            chromeVisible = true,
+            menuOpen = None
+          )
+        ) *>
+        syncPlaybackPowerState(PlaybackPowerState(playing = false, paused = true)) *>
         menuState.set(MenuSnapshot.empty)
 
     def openMenu(name: String): IO[Unit] =
@@ -309,14 +318,27 @@ object MediaPlayerApp extends IOWebApp:
       for
         _ <- logDebug(s"activate item name=${item.name} type=${item.sourceType} hls=${item.isHls}")
         _ <- noteInteraction
-        _ <- item.streamSessionId.zip(item.streamIndex).traverse_((sessionId, fileIndex) =>
-          ShellBridge.selectTorrentFile(sessionId, fileIndex).void
-        )
-        _ <- state.update(_.copy(activeId = Some(item.id), screen = Screen.Player, menuOpen = None, chromeVisible = true))
-        _ <- menuState.update(_.copy(subtitleCandidates = item.subtitleCandidates))
-        _ <- loadSource(item)
+        returningFromHome <- state.get.map(_.screen == Screen.Home)
+        resolvedItem <- item.streamSessionId.zip(item.streamIndex).headOption match
+          case Some((sessionId, fileIndex)) =>
+            ShellBridge.selectTorrentFile(sessionId, fileIndex).map(_.getOrElse(item))
+          case None => IO.pure(item)
+        _ <- state.update { current =>
+          current.copy(
+            playlist = current.playlist.map { existing =>
+              if existing.id == item.id then resolvedItem else existing
+            },
+            activeId = Some(resolvedItem.id),
+            screen = Screen.Player,
+            menuOpen = None,
+            chromeVisible = true
+          )
+        }
+        _ <- menuState.update(_.copy(subtitleCandidates = resolvedItem.subtitleCandidates))
+        _ <- (if returningFromHome then IO.sleep(30.millis) else IO.unit)
+        _ <- loadSource(resolvedItem)
         _ <- IO.sleep(40.millis) *> focusPlayerShell
-        _ <- ShellBridge.inspect(item).attempt.flatMap {
+        _ <- ShellBridge.inspect(resolvedItem).attempt.flatMap {
           case Right(Some(probe)) =>
             val summary =
               probe.streams.map { stream =>
@@ -329,7 +351,7 @@ object MediaPlayerApp extends IOWebApp:
 
             logDebug(
               s"probe format=${probe.formatName.getOrElse("?")} duration=${probe.duration} streams=$summary"
-            ) *> state.update(current => current.copy(probes = current.probes.updated(item.id, probe)))
+            ) *> state.update(current => current.copy(probes = current.probes.updated(resolvedItem.id, probe)))
           case _ => IO.unit
         }
       yield ()
@@ -546,7 +568,14 @@ object MediaPlayerApp extends IOWebApp:
     private def loadSource(item: SourceItem): IO[Unit] =
       logDebug(
         s"load source type=${item.sourceType} path=${item.path.getOrElse("-")} playbackUrl=${item.playbackUrl.take(180)}"
-      ) *> ShellBridge.setPlayerVisible(true) *> ShellBridge.loadPlayerItem(item) *> IO.sleep(120.millis) *> refreshPlayback(includeTracks = true)
+      ) *>
+        ShellBridge.setPlayerVisible(true) *>
+        IO.sleep(20.millis) *>
+        ShellBridge.loadPlayerItem(item) *>
+        IO.sleep(40.millis) *>
+        ShellBridge.setPlayerVisible(true) *>
+        IO.sleep(120.millis) *>
+        refreshPlayback(includeTracks = true)
 
     private def mergeSnapshotTracks(current: PlaybackSnapshot, snapshot: PlaybackSnapshot, includeTracks: Boolean): PlaybackSnapshot =
       if includeTracks then snapshot
