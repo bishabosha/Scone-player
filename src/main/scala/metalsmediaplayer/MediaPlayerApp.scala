@@ -913,6 +913,32 @@ object MediaPlayerApp extends IOWebApp:
     else if ahead >= 0.05d then "is-warn"
     else "is-alert"
 
+  private def playerTitleBarHealthPills(state: AppState): List[Resource[IO, fs2.dom.Node[IO]]] =
+    currentTorrentStatus(state).toList.flatMap { status =>
+      List(
+        span(
+          cls := List("overlay-health-pill", "overlay-health-emphasis", torrentHealthClass(state, status)),
+          torrentHealthLabel(state, status)
+        ),
+        span(
+          cls := "overlay-health-pill",
+          s"${status.peers} peers"
+        ),
+        span(
+          cls := "overlay-health-pill",
+          s"↓ ${formatRate(status.downloadSpeed)}"
+        ),
+        span(
+          cls := "overlay-health-pill",
+          s"${formatPercent(torrentAheadProgress(state, status))} ahead"
+        ),
+        span(
+          cls := "overlay-health-pill",
+          s"${formatPercent(torrentReadyProgress(status))} ready"
+        )
+      )
+    }
+
   private def timelineDownloadRanges(state: AppState): List[ProgressSpan] =
     currentTorrentStatus(state)
       .map(_.availableRanges.filter(range => range.end > range.start))
@@ -1010,6 +1036,18 @@ object MediaPlayerApp extends IOWebApp:
           div(
             cls := "player-titlebar-meta",
             state.map(playerMetadataText)
+          ),
+          div(
+            cls := "player-titlebar-torrent",
+            hidden <-- state.map(current => currentTorrentStatus(current).isEmpty),
+            state.map(current =>
+              currentTorrentStatus(current).map(_.message).getOrElse("")
+            )
+          ),
+          div(
+            cls := "player-titlebar-health-row",
+            hidden <-- state.map(current => playerTitleBarHealthPills(current).isEmpty),
+            children <-- state.map(playerTitleBarHealthPills)
           )
         )
       ),
@@ -1017,9 +1055,9 @@ object MediaPlayerApp extends IOWebApp:
         cls := "player-titlebar-group",
         span(
           cls := "status-pill",
-          hidden <-- state.map(_.torrentStatuses.isEmpty),
+          hidden <-- state.map(current => currentTorrentStatus(current).isEmpty),
           state.map(current =>
-            currentTorrentStatus(current).map(_.phase).getOrElse("Ready")
+            currentTorrentStatus(current).map(_.phase).getOrElse("")
           )
         )
       )
@@ -1131,13 +1169,13 @@ object MediaPlayerApp extends IOWebApp:
               cls := "panel-action-button",
               onClick(controller.openMediaFiles),
               span(cls := "panel-action-icon icon-glyph icon-folder"),
-              span(cls := "panel-action-label", "Files")
+              span(cls := "sr-only", "Open Files")
             ),
             button(
               cls := "panel-action-button",
               onClick(controller.openUrlModal),
               span(cls := "panel-action-icon icon-glyph icon-link"),
-              span(cls := "panel-action-label", "URL")
+              span(cls := "sr-only", "Open URL")
             )
           )
         )
@@ -1194,63 +1232,7 @@ object MediaPlayerApp extends IOWebApp:
         cls <-- state.map(current => List("player-overlay", if current.chromeVisible then "visible" else "hidden")),
         div(
           cls := "overlay-top",
-          playerTitleBar(state, controller),
-          div(
-            cls := "overlay-meta",
-            div(cls := "overlay-title", state.map(current => activeItem(current).map(_.name).getOrElse("Nothing selected"))),
-            div(
-              cls := "overlay-subtitle",
-              state.map { current =>
-                currentTorrentStatus(current)
-                  .map(status => s"${status.phase}: ${status.message}")
-                  .orElse(activeItem(current).flatMap(item =>
-                    current.probes
-                      .get(item.id)
-                      .map(probe => s"${item.sourceType} • ${probe.formatName.getOrElse("Unknown format")}")
-                      .orElse(Some(s"${item.sourceType} • ${current.playback.audioTracks.size} audio"))
-                  ))
-                  .getOrElse("Pick an item from the playlist to start playback.")
-              }
-            ),
-            div(
-              cls := "overlay-health-row",
-              hidden <-- state.map(current => currentTorrentStatus(current).isEmpty),
-              span(
-                cls <-- state.map { current =>
-                  currentTorrentStatus(current)
-                    .map(status => List("overlay-health-pill", "overlay-health-emphasis", torrentHealthClass(current, status)))
-                    .getOrElse(List("overlay-health-pill", "overlay-health-emphasis"))
-                },
-                state.map(current =>
-                  currentTorrentStatus(current).map(status => torrentHealthLabel(current, status)).getOrElse("")
-                )
-              ),
-              span(
-                cls := "overlay-health-pill",
-                state.map(current =>
-                  currentTorrentStatus(current).map(status => s"${status.peers} peers").getOrElse("")
-                )
-              ),
-              span(
-                cls := "overlay-health-pill",
-                state.map(current =>
-                  currentTorrentStatus(current).map(status => s"↓ ${formatRate(status.downloadSpeed)}").getOrElse("")
-                )
-              ),
-              span(
-                cls := "overlay-health-pill",
-                state.map(current =>
-                  currentTorrentStatus(current).map(status => s"${formatPercent(torrentAheadProgress(current, status))} ahead").getOrElse("")
-                )
-              ),
-              span(
-                cls := "overlay-health-pill",
-                state.map(current =>
-                  currentTorrentStatus(current).map(status => s"${formatPercent(torrentReadyProgress(status))} ready").getOrElse("")
-                )
-              )
-            )
-          )
+          playerTitleBar(state, controller)
         ),
         div(
           cls := "overlay-bottom",
