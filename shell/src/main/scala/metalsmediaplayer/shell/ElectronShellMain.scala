@@ -82,32 +82,12 @@ object ChildProcessModule extends js.Object
 object UrlModule extends js.Object
 
 @js.native
-trait NativePlayerTrack extends js.Object:
-  val id: Int = js.native
-  val label: String = js.native
-  val selected: Boolean = js.native
-
-@js.native
-trait NativePlayerSnapshotValue extends js.Object:
-  val active: Boolean = js.native
-  val currentTime: Double = js.native
-  val duration: Double = js.native
-  val paused: Boolean = js.native
-  val muted: Boolean = js.native
-  val volume: Double = js.native
-  val seekable: Boolean = js.native
-  val ended: Boolean = js.native
-  val buffered: Double = js.native
-  val audioTracks: js.UndefOr[js.Array[NativePlayerTrack]] = js.native
-  val subtitleTracks: js.UndefOr[js.Array[NativePlayerTrack]] = js.native
-
-@js.native
 trait NativePlayerAddon extends js.Object:
   def attach(handle: js.Any): Unit = js.native
   def syncToHost(): Unit = js.native
   def dispose(): Unit = js.native
   def setVisible(visible: Boolean): Unit = js.native
-  def load(specJson: String): Unit = js.native
+  def load(targetType: Int, target: String, options: js.Array[String], subtitleUris: js.Array[String]): Unit = js.native
   def play(): Unit = js.native
   def pause(): Unit = js.native
   def stop(): Unit = js.native
@@ -118,7 +98,7 @@ trait NativePlayerAddon extends js.Object:
   def selectAudio(trackId: Int): Unit = js.native
   def selectSubtitle(trackId: Int): Unit = js.native
   def addSubtitle(uri: String): Unit = js.native
-  def snapshot(includeTracks: Boolean): NativePlayerSnapshotValue = js.native
+  def snapshot(includeTracks: Boolean): String = js.native
 
 final case class TorrentSession(
     sessionId: String,
@@ -437,40 +417,17 @@ object ElectronShellMain extends IOApp.Simple:
         .toList
         .distinct
 
-    private def trackInfos(
-        tracks: js.UndefOr[js.Array[NativePlayerTrack]],
-        prefix: String,
-        kind: String
-    ): List[TrackInfo] =
-      tracks.toOption.toList.flatMap(_.toList.map { track =>
-        TrackInfo(
-          id = s"$prefix${track.id}",
-          label = track.label,
-          kind = kind,
-          selected = track.selected
+    private def decodePlaybackSnapshot(raw: String, window: js.Dynamic): IO[PlaybackSnapshot] =
+      decodeIO[PlaybackSnapshot](raw).map { snapshot =>
+        val subtitlesEnabled = snapshot.subtitleTracks.exists(_.selected)
+
+        snapshot.copy(
+          fullscreen = window.isFullScreen().asInstanceOf[Boolean],
+          subtitleTracks =
+            TrackInfo("subtitle-off", "Subtitles Off", "subtitle", selected = !subtitlesEnabled) ::
+              snapshot.subtitleTracks.filterNot(_.id == "subtitle-off")
         )
-      })
-
-    private def decodePlaybackSnapshot(snapshot: NativePlayerSnapshotValue, window: js.Dynamic): PlaybackSnapshot =
-      val audioTracks = trackInfos(snapshot.audioTracks, "backend-audio-", "audio")
-      val subtitleTracks = trackInfos(snapshot.subtitleTracks, "backend-subtitle-", "subtitle")
-      val subtitlesEnabled = subtitleTracks.exists(_.selected)
-
-      PlaybackSnapshot(
-        active = snapshot.active,
-        currentTime = snapshot.currentTime,
-        duration = snapshot.duration,
-        paused = snapshot.paused,
-        muted = snapshot.muted,
-        volume = snapshot.volume,
-        seekable = snapshot.seekable,
-        fullscreen = window.isFullScreen().asInstanceOf[Boolean],
-        ended = snapshot.ended,
-        buffered = snapshot.buffered,
-        audioTracks = audioTracks,
-        subtitleTracks =
-          TrackInfo("subtitle-off", "Subtitles Off", "subtitle", selected = !subtitlesEnabled) :: subtitleTracks
-      )
+      }
 
     private def parseTrackId(trackId: String, prefix: String): Option[Int] =
       trackId.stripPrefix(prefix).toIntOption
@@ -498,13 +455,12 @@ object ElectronShellMain extends IOApp.Simple:
         withAttachedNativeWindow("Loading native media") { _ =>
           IO {
             val (targetType, target) = sourceTarget(item)
-            val spec = js.Dynamic.literal(
-              targetType = targetType,
-              target = target,
-              options = mediaOptions(item).toJSArray,
-              subtitleUris = subtitleUris(item).toJSArray
+            nativeAddon.load(
+              if targetType == "path" then 0 else 1,
+              target,
+              mediaOptions(item).toJSArray,
+              subtitleUris(item).toJSArray
             )
-            nativeAddon.load(js.JSON.stringify(spec))
           }.void
         }
       }
@@ -543,7 +499,7 @@ object ElectronShellMain extends IOApp.Simple:
       mainWindow match
         case None => IO.pure(emptyPlaybackSnapshot)
         case Some(window) =>
-          ensureNativePlayerAttached(window) *> IO(decodePlaybackSnapshot(nativeAddon.snapshot(includeTracks), window))
+          ensureNativePlayerAttached(window) *> decodePlaybackSnapshot(nativeAddon.snapshot(includeTracks), window)
 
     private def toggleWindowFullscreen: IO[Unit] =
       IO {

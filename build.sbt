@@ -1,7 +1,10 @@
 import org.scalajs.linker.interface.{ModuleKind, ModuleSplitStyle}
+import scala.scalanative.build.BuildTarget
+import scala.scalanative.sbtplugin.ScalaNativePlugin
 
 lazy val fastLinkAll = taskKey[Unit]("Fast-link the renderer, Electron shell, and preload bridge")
 lazy val fullLinkAll = taskKey[Unit]("Full-link the renderer, Electron shell, and preload bridge")
+lazy val stageBackendScalaLib = taskKey[File]("Build and stage the Scala Native BACKEND static library for node-gyp")
 
 ThisBuild / organization := "dev.scone"
 ThisBuild / version := "0.1.0-SNAPSHOT"
@@ -52,6 +55,28 @@ lazy val preload = project
     scalaJSLinkerConfig ~= (_.withModuleKind(ModuleKind.CommonJSModule)),
     Compile / fastLinkJS / scalaJSLinkerOutputDirectory := rootDir / "electron" / "generated" / "dev" / "preload",
     Compile / fullLinkJS / scalaJSLinkerOutputDirectory := rootDir / "electron" / "generated" / "prod" / "preload"
+  )
+
+lazy val backendNative = project
+  .in(file("backend-native"))
+  .enablePlugins(ScalaNativePlugin)
+  .settings(
+    name := "metals-media-player-backend-native",
+    scalaVersion := "3.8.2",
+    nativeConfig ~= { config =>
+      config
+        .withBuildTarget(BuildTarget.libraryStatic)
+        .withCompileOptions(_ ++ Seq("-mmacosx-version-min=11.0"))
+        .withLinkingOptions(_ ++ Seq("-mmacosx-version-min=11.0"))
+    },
+    stageBackendScalaLib := {
+      val linked = (Compile / nativeLink).value
+      val staged = rootDir / "electron" / "native" / "build-support" / "libbackendscala.a"
+      IO.createDirectory(staged.getParentFile)
+      IO.copyFile(linked, staged)
+      streams.value.log.info(s"Staged Scala Native BACKEND library to ${staged.getAbsolutePath}")
+      staged
+    }
   )
 
 lazy val root = project

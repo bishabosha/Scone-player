@@ -4,5 +4,6 @@ node_modules/
 target/
 build/
 electron/native/build/
+electron/native/build-support/
 electron/generated/
 dist/

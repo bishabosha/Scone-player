@@ -6,7 +6,7 @@
   "description": "Desktop media player built with Electron, Scala.js, Cats Effect, Calico, and Vite.",
   "main": "electron/main.mjs",
   "scripts": {
-    "native:build": "PYTHON=/usr/bin/python3 node ./node_modules/node-gyp/bin/node-gyp.js rebuild --directory electron/native && codesign --force --sign - electron/native/build/Release/backend_player.node",
+    "native:build": "PYTHON=/usr/bin/python3 sbt --client \"backendNative / stageBackendScalaLib\" && PYTHON=/usr/bin/python3 node ./node_modules/node-gyp/bin/node-gyp.js rebuild --directory electron/native && codesign --force --sign - electron/native/build/Release/backend_player.node",
     "dev:prepare": "npm run native:build && sbt --client fastLinkAll",
     "dev:scalajs": "sbt --client ~fastLinkAll",
     "dev:vite": "vite",
