@@ -106,6 +106,9 @@ object MediaPlayerApp extends IOWebApp:
     private val interactionThrottleMillis = 120L
     private val transientNoticeDuration = 3.seconds
 
+    private def errorText(error: Throwable): String =
+      Option(error.getMessage).filter(_.nonEmpty).getOrElse(error.toString)
+
     private def nowMillis: IO[Long] = IO.realTime.map(_.toMillis)
 
     private def logDebug(message: String): IO[Unit] =
@@ -119,9 +122,20 @@ object MediaPlayerApp extends IOWebApp:
               state.update(current => current.copy(debugLog = (current.debugLog :+ entry).takeRight(12)))
             else IO.unit
 
-          updateDebugConsole *> ShellBridge.appendDebugLog(entry).handleErrorWith(_ => IO.unit)
+          updateDebugConsole *>
+            ShellBridge.appendDebugLog(entry).handleErrorWith { error =>
+              IO(js.Dynamic.global.console.error("[metals-media-player] debug log append failed", error.asInstanceOf[js.Any]))
+            }
         }
       }
+
+    private def reportAsyncError(label: String, error: Throwable): IO[Unit] =
+      IO(js.Dynamic.global.console.error(s"[metals-media-player] $label failed: ${errorText(error)}", error.asInstanceOf[js.Any]))
+        .handleErrorWith(_ => IO.unit) *>
+        logDebug(s"$label failed: ${errorText(error)}").handleErrorWith(_ => IO.unit)
+
+    private def fireAndReport(label: String)(effect: IO[Unit]): Unit =
+      dispatcher.unsafeRunAndForget(effect.handleErrorWith(reportAsyncError(label, _)))
 
     def signal = state
 
@@ -134,7 +148,7 @@ object MediaPlayerApp extends IOWebApp:
     ): IO[Unit] =
       (IO.sleep(delay) *> state.update { current =>
         if current.notice.contains(notice) then current.copy(notice = None) else current
-      }).start.flatMap(fiber => noticeDismissRef.set(Some(fiber)))
+      }).handleErrorWith(reportAsyncError("notice dismiss", _)).start.flatMap(fiber => noticeDismissRef.set(Some(fiber)))
 
     private def showNotice(notice: Notice, autoDismissAfter: Option[scala.concurrent.duration.FiniteDuration] = Some(transientNoticeDuration)): IO[Unit] =
       cancelNoticeDismiss *>
@@ -143,15 +157,15 @@ object MediaPlayerApp extends IOWebApp:
 
     def start: Resource[IO, Unit] =
       for
-        _ <- ShellBridge.subscribe(dispatcher)(handleShellEvent)
+        _ <- ShellBridge.subscribe(dispatcher)(raw => handleShellEvent(raw).handleErrorWith(reportAsyncError("shell event", _)))
         _ <- keyboardShortcuts
         _ <- Resource.eval(ShellBridge.rendererReady)
         _ <- Resource.eval(ShellBridge.setPlayerVisible(false))
         _ <- Resource.eval(ShellBridge.debugUiEnabled.flatMap(enabled => state.update(_.copy(debugUiEnabled = enabled))))
         _ <- Resource.eval(ShellBridge.debugLogPath.flatMap(path => logDebug(s"debug log file: $path")))
         _ <- Resource.eval(ShellBridge.consumePendingLaunches.flatMap(handleResponse(_, autoPlay = true)))
-        _ <- playbackLoop.compile.drain.background
-        _ <- chromeLoop.compile.drain.background
+        _ <- playbackLoop.compile.drain.handleErrorWith(reportAsyncError("playback loop", _)).background
+        _ <- chromeLoop.compile.drain.handleErrorWith(reportAsyncError("chrome loop", _)).background
       yield ()
 
     def noteInteraction: IO[Unit] =
@@ -176,7 +190,7 @@ object MediaPlayerApp extends IOWebApp:
           element.setAttribute("tabindex", "-1")
           element.asInstanceOf[js.Dynamic].focus().asInstanceOf[Unit]
         }
-      }.handleErrorWith(_ => IO.unit)
+      }.handleErrorWith(reportAsyncError("focus player shell", _))
 
     private def hasEditableFocusNow: Boolean =
       Option(dom.document.activeElement).exists { element =>
@@ -222,7 +236,7 @@ object MediaPlayerApp extends IOWebApp:
           val listener: js.Function1[dom.Event, Unit] = event =>
             val keyboardEvent = event.asInstanceOf[dom.KeyboardEvent]
             if shouldDispatchKeyboardShortcut(keyboardEvent) then
-              dispatcher.unsafeRunAndForget(handleKeyboardShortcut(keyboardEvent))
+              fireAndReport("keyboard shortcut")(handleKeyboardShortcut(keyboardEvent))
 
           dom.window.addEventListener("keydown", listener, true)
           listener
@@ -286,7 +300,7 @@ object MediaPlayerApp extends IOWebApp:
       }
 
     def goHome: IO[Unit] =
-      ShellBridge.playerStop *>
+      pause *>
         state.update(
           _.copy(
             screen = Screen.Home,
@@ -318,26 +332,34 @@ object MediaPlayerApp extends IOWebApp:
       for
         _ <- logDebug(s"activate item name=${item.name} type=${item.sourceType} hls=${item.isHls}")
         _ <- noteInteraction
-        returningFromHome <- state.get.map(_.screen == Screen.Home)
         resolvedItem <- item.streamSessionId.zip(item.streamIndex).headOption match
           case Some((sessionId, fileIndex)) =>
             ShellBridge.selectTorrentFile(sessionId, fileIndex).map(_.getOrElse(item))
           case None => IO.pure(item)
-        _ <- state.update { current =>
-          current.copy(
-            playlist = current.playlist.map { existing =>
-              if existing.id == item.id then resolvedItem else existing
-            },
-            activeId = Some(resolvedItem.id),
-            screen = Screen.Player,
-            menuOpen = None,
-            chromeVisible = true
-          )
+        _ <- IO.uncancelable { _ =>
+          state.update { current =>
+            current.copy(
+              playlist = current.playlist.map { existing =>
+                if existing.id == item.id then resolvedItem else existing
+              },
+              activeId = Some(resolvedItem.id),
+              playback = AppState.emptyPlayback,
+              screen = Screen.Player,
+              menuOpen = None,
+              chromeVisible = true
+            )
+          } *>
+            menuState.set(
+              MenuSnapshot(
+                audioTracks = AppState.emptyPlayback.audioTracks,
+                subtitleTracks = AppState.emptyPlayback.subtitleTracks,
+                subtitleCandidates = resolvedItem.subtitleCandidates
+              )
+            ) *>
+            loadSource(resolvedItem) *>
+            IO.cede *>
+            focusPlayerShell
         }
-        _ <- menuState.update(_.copy(subtitleCandidates = resolvedItem.subtitleCandidates))
-        _ <- (if returningFromHome then IO.sleep(30.millis) else IO.unit)
-        _ <- loadSource(resolvedItem)
-        _ <- IO.sleep(40.millis) *> focusPlayerShell
         _ <- ShellBridge.inspect(resolvedItem).attempt.flatMap {
           case Right(Some(probe)) =>
             val summary =
@@ -352,6 +374,8 @@ object MediaPlayerApp extends IOWebApp:
             logDebug(
               s"probe format=${probe.formatName.getOrElse("?")} duration=${probe.duration} streams=$summary"
             ) *> state.update(current => current.copy(probes = current.probes.updated(resolvedItem.id, probe)))
+          case Left(error) =>
+            logDebug(s"probe failed for ${resolvedItem.name}: ${errorText(error)}")
           case _ => IO.unit
         }
       yield ()
@@ -570,12 +594,7 @@ object MediaPlayerApp extends IOWebApp:
         s"load source type=${item.sourceType} path=${item.path.getOrElse("-")} playbackUrl=${item.playbackUrl.take(180)}"
       ) *>
         ShellBridge.setPlayerVisible(true) *>
-        IO.sleep(20.millis) *>
-        ShellBridge.loadPlayerItem(item) *>
-        IO.sleep(40.millis) *>
-        ShellBridge.setPlayerVisible(true) *>
-        IO.sleep(120.millis) *>
-        refreshPlayback(includeTracks = true)
+        ShellBridge.loadPlayerItem(item)
 
     private def mergeSnapshotTracks(current: PlaybackSnapshot, snapshot: PlaybackSnapshot, includeTracks: Boolean): PlaybackSnapshot =
       if includeTracks then snapshot

@@ -315,15 +315,36 @@ object ElectronShellMain extends IOApp.Simple:
     private var attachedWindow: Option[js.Dynamic] = None
     private var attachedListeners: List[() => Unit] = Nil
 
+    private def errorText(error: Throwable): String =
+      Option(error.getMessage).filter(_.nonEmpty).getOrElse(error.toString)
+
+    private def shellDebug(message: String): IO[Unit] =
+      IO {
+        val stamp = new js.Date().toISOString().substring(11, 23)
+        s"$stamp shell $message"
+      }.flatMap { entry =>
+        appendDebugLog(entry).handleErrorWith { error =>
+          IO(js.Dynamic.global.console.error("[metals-media-player] shell debug log append failed", error.asInstanceOf[js.Any]))
+        }
+      }
+
+    private def runDetached(label: String)(effect: IO[Unit]): Unit =
+      dispatcher.unsafeRunAndForget(
+        effect.handleErrorWith { error =>
+          IO(js.Dynamic.global.console.error(s"[metals-media-player] $label failed: ${errorText(error)}", error.asInstanceOf[js.Any]))
+            .handleErrorWith(_ => IO.unit) *>
+            shellDebug(s"$label failed: ${errorText(error)}").handleErrorWith(_ => IO.unit)
+        }
+      )
+
     private def enqueueCallback(effect: IO[Unit]): Unit =
-      dispatcher.unsafeRunAndForget(callbackQueue.offer(effect))
+      runDetached("callback enqueue")(callbackQueue.offer(effect))
 
     private def callbackWorker: IO[Unit] =
       callbackQueue.take
         .flatMap { task =>
           task.handleErrorWith { error =>
-            appendDebugLog(s"callback failure: ${Option(error.getMessage).getOrElse(error.toString)}")
-              .handleErrorWith(_ => IO.unit)
+            shellDebug(s"callback failure: ${errorText(error)}")
           }
         }
         .foreverM
@@ -453,15 +474,20 @@ object ElectronShellMain extends IOApp.Simple:
     private def loadNativeItem(raw: String): IO[Unit] =
       decodeIO[SourceItem](raw).flatMap { item =>
         withAttachedNativeWindow("Loading native media") { _ =>
+          val (targetType, target) = sourceTarget(item)
+          val options = mediaOptions(item)
+          val subtitles = subtitleUris(item)
+          val targetTypeCode = if targetType == "path" then 0 else 1
           IO {
-            val (targetType, target) = sourceTarget(item)
             nativeAddon.load(
-              if targetType == "path" then 0 else 1,
+              targetTypeCode,
               target,
-              mediaOptions(item).toJSArray,
-              subtitleUris(item).toJSArray
+              options.toJSArray,
+              subtitles.toJSArray
             )
-          }.void
+          }.handleErrorWith { error =>
+            shellDebug(s"native load failed item=${item.name}: ${errorText(error)}") *> IO.raiseError(error)
+          }
         }
       }
 
@@ -1597,9 +1623,9 @@ object ElectronShellMain extends IOApp.Simple:
               response.writeHead(404)
               response.end("Not found")
             case Some(Left(localPath)) =>
-              dispatcher.unsafeRunAndForget(serveLocalFile(localPath, request, response))
+              runDetached(s"serve local file: ${basename(localPath)}")(serveLocalFile(localPath, request, response))
             case Some(Right((session, relativePath))) =>
-              dispatcher.unsafeRunAndForget(serveCompatibilityFile(session, relativePath, request, response))
+              runDetached(s"serve compatibility file: $relativePath")(serveCompatibilityFile(session, relativePath, request, response))
 
     private def decodeCompatibilityRequest(pathname: String): Option[Either[String, (CompatibilitySession, String)]] =
       val segments = pathname.split("/").toList.filter(_.nonEmpty)
@@ -1873,7 +1899,7 @@ object ElectronShellMain extends IOApp.Simple:
         fsPromises
           .rm(session.tempDir, js.Dynamic.literal(recursive = true, force = true))
           .asInstanceOf[js.Promise[js.Any]]
-      ).attempt.void
+      ).handleErrorWith(error => shellDebug(s"compatibility cleanup failed for ${session.sessionId}: ${errorText(error)}")).void
 
     private def destroyTorrent(torrent: js.Dynamic): IO[Unit] =
       IO.async_[Unit] { callback =>
