@@ -666,18 +666,6 @@ object MediaPlayerApp extends IOWebApp:
         ),
         div(
           cls := "titlebar-group toolbar-actions",
-          button(
-            cls := "icon-button toolbar-icon-button",
-            onClick(controller.openMediaFiles),
-            span(cls := "icon-glyph icon-folder"),
-            span(cls := "sr-only", "Open Files")
-          ),
-          button(
-            cls := "icon-button toolbar-icon-button",
-            onClick(controller.openUrlModal),
-            span(cls := "icon-glyph icon-link"),
-            span(cls := "sr-only", "Open URL")
-          ),
           span(
             cls := "status-pill",
             hidden <-- state.map(current => current.screen == Screen.Home && current.torrentStatuses.isEmpty),
@@ -717,20 +705,14 @@ object MediaPlayerApp extends IOWebApp:
 
   private def homeView(state: SignallingRef[IO, AppState], controller: Controller) =
     div(
-      cls <-- state.map(current => List("main-grid", if current.screen == Screen.Home then "screen-visible" else "screen-hidden")),
-      div(
-        cls := "home-columns",
-        heroPanel(state, controller),
-        torrentPanel(state)
-      ),
-      playlistPanel(state, controller)
-    )
-
-  private def heroPanel(state: SignallingRef[IO, AppState], controller: Controller) =
-    div(
-      cls <-- state.map(current =>
-        List("hero-panel", if current.dropActive then "dropzone-active" else "").filter(_.nonEmpty)
-      ),
+      cls <-- state.map { current =>
+        List(
+          "main-grid",
+          if current.torrentStatuses.nonEmpty then "has-sidebar" else "single-pane",
+          if current.dropActive then "dropzone-active" else "",
+          if current.screen == Screen.Home then "screen-visible" else "screen-hidden"
+        ).filter(_.nonEmpty)
+      },
       onDragEnter --> (_.evalMap(_ => controller.setDropActive(true) *> controller.noteInteraction).drain),
       onDragOver --> (_.evalMap(event => IO(event.preventDefault) *> controller.setDropActive(true)).drain),
       onDragLeave --> (_.evalMap(_ => controller.setDropActive(false)).drain),
@@ -740,29 +722,11 @@ object MediaPlayerApp extends IOWebApp:
         IO(event.preventDefault) *> controller.setDropActive(false) *> controller.handleDroppedFiles(paths)
       }.drain),
       div(
-        cls := "hero-header",
-        h1(cls := "hero-title", "Play."),
-        div(cls := "hero-badge", state.map(current => s"${current.playlist.size} queued"))
+        cls := "home-columns",
+        hidden <-- state.map(_.torrentStatuses.isEmpty),
+        torrentPanel(state)
       ),
-      div(
-        cls := "quick-action-grid",
-        button(
-          cls := "quick-action-card",
-          onClick(controller.openMediaFiles),
-          span(cls := "quick-action-icon icon-glyph icon-folder"),
-          div(cls := "quick-action-label", "Files")
-        ),
-        button(
-          cls := "quick-action-card",
-          onClick(controller.openUrlModal),
-          span(cls := "quick-action-icon icon-glyph icon-link"),
-          div(cls := "quick-action-label", "URL")
-        )
-      ),
-      div(
-        cls <-- state.map(current => List("dropzone", if current.dropActive then "active" else "").filter(_.nonEmpty)),
-        strong("Drop Files")
-      )
+      playlistPanel(state, controller)
     )
 
   private def torrentPanel(state: SignallingRef[IO, AppState]) =
@@ -816,14 +780,37 @@ object MediaPlayerApp extends IOWebApp:
       cls := "playlist-panel",
       div(
         cls := "panel-header",
-        div(cls := "panel-title", "Queue"),
-        div(cls := "panel-subtitle", state.map(current => s"${current.playlist.size}"))
+        div(
+          cls := "panel-header-row",
+          div(cls := "panel-title", "Queue"),
+          div(
+            cls := "panel-actions",
+            button(
+              cls := "panel-action-button",
+              onClick(controller.openMediaFiles),
+              span(cls := "panel-action-icon icon-glyph icon-folder"),
+              span(cls := "panel-action-label", "Files")
+            ),
+            button(
+              cls := "panel-action-button",
+              onClick(controller.openUrlModal),
+              span(cls := "panel-action-icon icon-glyph icon-link"),
+              span(cls := "panel-action-label", "URL")
+            )
+          )
+        )
       ),
       div(
         cls := "playlist-items",
         children <-- state.map { current =>
           if current.playlist.isEmpty then
-            List(div(cls := "playlist-empty", "Open files or a URL."))
+            List(
+              div(
+                cls := "playlist-empty",
+                div(cls := "playlist-empty-title", "Nothing queued yet"),
+                div(cls := "playlist-empty-copy", "Use Files or URL above, or drop media here.")
+              )
+            )
           else
             current.playlist.toList.map { item =>
               button(
