@@ -7,13 +7,13 @@
   "main": "electron/main.mjs",
   "scripts": {
     "icon:generate": "swift -module-cache-path /tmp/swift-module-cache ./scripts/generate_app_icon.swift",
-    "native:build": "PYTHON=/usr/bin/python3 sbt --client buildNativeAddon",
-    "dev:prepare": "PYTHON=/usr/bin/python3 sbt --client prepareDev",
+    "native:build": "PYTHON=/usr/bin/python3 sbt --client root/buildNativeAddon",
+    "dev:prepare": "PYTHON=/usr/bin/python3 sbt --client root/prepareDev",
     "dev:scalajs": "sbt --client ~fastLinkAll",
     "dev:vite": "vite",
     "dev:electron": "wait-on tcp:127.0.0.1:5173 file:electron/generated/dev/shell/main.js file:electron/generated/dev/preload/main.js file:electron/native/build/Release/backend_player.node file:target/scala-3.8.2/metals-media-player-fastopt/main.js && electron electron/main.mjs",
     "dev": "npm run dev:prepare && concurrently -k -n sbt,vite,electron -c blue,green,yellow \"npm:dev:scalajs\" \"npm:dev:vite\" \"npm:dev:electron\"",
-    "build": "PYTHON=/usr/bin/python3 sbt --client prepareProd && vite build",
+    "build": "PYTHON=/usr/bin/python3 sbt --client root/prepareProd && vite build",
     "package:mac": "npm run icon:generate && npm run build && PYTHON=/usr/bin/python3 electron-builder --mac dir --arm64",
     "start": "npm run dev",
     "dist": "npm run icon:generate && npm run build && PYTHON=/usr/bin/python3 electron-builder"
