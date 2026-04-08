@@ -3,6 +3,7 @@ package metalsmediaplayer
 import calico.*
 import calico.html.io.{*, given}
 import calico.syntax.*
+import cats.kernel.Eq
 import cats.effect.{FiberIO, IO, Ref, Resource}
 import cats.effect.std.Dispatcher
 import cats.syntax.all.*
@@ -30,6 +31,11 @@ final case class MenuSnapshot(
     subtitleCandidates: List[SubtitleCandidate]
 )
 
+final case class PendingSeek(
+    targetSeconds: Double,
+    issuedAtMillis: Long
+)
+
 object MenuSnapshot:
   val empty: MenuSnapshot =
     MenuSnapshot(
@@ -51,6 +57,7 @@ final case class AppState(
     lastInteractionAt: Long,
     menuOpen: Option[String],
     dropActive: Boolean,
+    pendingSeek: Option[PendingSeek],
     probes: Map[String, MediaProbe],
     debugUiEnabled: Boolean,
     debugLog: Vector[String]
@@ -87,6 +94,7 @@ object AppState:
       lastInteractionAt = System.currentTimeMillis(),
       menuOpen = None,
       dropActive = false,
+      pendingSeek = None,
       probes = Map.empty,
       debugUiEnabled = false,
       debugLog = Vector.empty
@@ -184,6 +192,12 @@ object MediaPlayerApp extends IOWebApp:
         if current.screen == Screen.Player then noteInteraction else IO.unit
       }
 
+    def reclaimPlayerFocus: IO[Unit] =
+      state.get.flatMap { current =>
+        if current.screen == Screen.Player then noteInteraction *> focusPlayerShell
+        else IO.unit
+      }
+
     private def focusPlayerShell: IO[Unit] =
       IO {
         Option(dom.document.getElementById(playerShellId)).foreach { element =>
@@ -216,17 +230,32 @@ object MediaPlayerApp extends IOWebApp:
 
     private def shouldDispatchKeyboardShortcut(event: dom.KeyboardEvent): Boolean =
       !event.defaultPrevented &&
-        !event.repeat &&
         !event.metaKey &&
         !event.ctrlKey &&
         !event.altKey &&
-        (event.code == "Space" || event.key == " ") &&
+        (((event.code == "Space" || event.key == " ") && !event.repeat) ||
+          event.key == "Escape" ||
+          ((event.key == "f" || event.key == "F") && !event.repeat) ||
+          event.key == "ArrowLeft" ||
+          event.key == "ArrowRight") &&
         !hasEditableFocusNow
 
     private def handleKeyboardShortcut(event: dom.KeyboardEvent): IO[Unit] =
       state.get.flatMap { current =>
         if current.screen == Screen.Player && current.activeId.nonEmpty && !current.urlModalOpen then
-          IO(event.preventDefault()) *> noteInteraction *> togglePlayPause
+          event.key match
+            case "Escape" if current.playback.fullscreen =>
+              IO(event.preventDefault()) *> noteInteraction *> toggleFullscreen
+            case "f" | "F" =>
+              IO(event.preventDefault()) *> noteInteraction *> toggleFullscreen
+            case "ArrowLeft" =>
+              IO(event.preventDefault()) *> noteInteraction *> seekRelative(if event.shiftKey then -10 else -5)
+            case "ArrowRight" =>
+              IO(event.preventDefault()) *> noteInteraction *> seekRelative(if event.shiftKey then 10 else 5)
+            case _ if event.code == "Space" || event.key == " " =>
+              IO(event.preventDefault()) *> noteInteraction *> togglePlayPause
+            case _ =>
+              IO.unit
         else IO.unit
       }
 
@@ -307,7 +336,8 @@ object MediaPlayerApp extends IOWebApp:
             activeId = None,
             playback = AppState.emptyPlayback,
             chromeVisible = true,
-            menuOpen = None
+            menuOpen = None,
+            pendingSeek = None
           )
         ) *>
         syncPlaybackPowerState(PlaybackPowerState(playing = false, paused = true)) *>
@@ -346,7 +376,8 @@ object MediaPlayerApp extends IOWebApp:
               playback = AppState.emptyPlayback,
               screen = Screen.Player,
               menuOpen = None,
-              chromeVisible = true
+              chromeVisible = true,
+              pendingSeek = None
             )
           } *>
             menuState.set(
@@ -398,11 +429,23 @@ object MediaPlayerApp extends IOWebApp:
       state.get.flatMap { current =>
         val duration = current.playback.duration
         if duration <= 0 then IO.unit
-        else ShellBridge.playerSetTime(duration * percent.max(0d).min(1d))
+        else
+          val targetSeconds = duration * percent.max(0d).min(1d)
+          state.update(_.copy(pendingSeek = Some(PendingSeek(targetSeconds, System.currentTimeMillis())))) *>
+            ShellBridge.playerSetTime(targetSeconds)
       }
 
     def seekRelative(deltaSeconds: Double): IO[Unit] =
-      ShellBridge.playerSeekRelative(deltaSeconds)
+      state.get.flatMap { current =>
+        val base = current.pendingSeek.map(_.targetSeconds).getOrElse(current.playback.currentTime)
+        val duration = current.playback.duration
+        val targetSeconds =
+          if duration > 0 then (base + deltaSeconds).max(0d).min(duration)
+          else (base + deltaSeconds).max(0d)
+
+        state.update(_.copy(pendingSeek = Some(PendingSeek(targetSeconds, System.currentTimeMillis())))) *>
+          ShellBridge.playerSeekRelative(deltaSeconds)
+      }
 
     def setVolume(value: Double): IO[Unit] =
       ShellBridge.playerSetVolume(value.max(0d).min(1d))
@@ -607,7 +650,18 @@ object MediaPlayerApp extends IOWebApp:
     private def syncPlaybackSnapshot(snapshot: PlaybackSnapshot, includeTracks: Boolean): IO[PlaybackSnapshot] =
       state.modify { current =>
         val mergedSnapshot = mergeSnapshotTracks(current.playback, snapshot, includeTracks)
-        (current.copy(playback = mergedSnapshot), mergedSnapshot)
+        val now = System.currentTimeMillis()
+        val nextPending =
+          current.pendingSeek.filter { pending =>
+            val closeEnough = math.abs(snapshot.currentTime - pending.targetSeconds) <= 1.0
+            !closeEnough && (now - pending.issuedAtMillis) <= 2000L
+          }
+        val displaySnapshot =
+          nextPending match
+            case Some(pending) => mergedSnapshot.copy(currentTime = pending.targetSeconds)
+            case None => mergedSnapshot
+
+        (current.copy(playback = displaySnapshot, pendingSeek = nextPending), displaySnapshot)
       }.flatMap { mergedSnapshot =>
         val powerState = PlaybackPowerState(playing = mergedSnapshot.active, paused = mergedSnapshot.paused)
         syncPlaybackPowerState(powerState) *>
@@ -620,7 +674,7 @@ object MediaPlayerApp extends IOWebApp:
     private def refreshPlaybackSnapshot(includeTracks: Boolean = false): IO[PlaybackSnapshot] =
       ShellBridge.playerSnapshot(includeTracks).attempt.flatMap {
         case Left(_) =>
-          state.update(_.copy(playback = AppState.emptyPlayback)) *>
+          state.update(_.copy(playback = AppState.emptyPlayback, pendingSeek = None)) *>
             syncPlaybackPowerState(PlaybackPowerState(playing = false, paused = true)) *>
             IO.pure(AppState.emptyPlayback)
         case Right(snapshot) =>
@@ -646,9 +700,12 @@ object MediaPlayerApp extends IOWebApp:
   private def clampProgress(value: Double): Double =
     value.max(0d).min(1d)
 
+  private def displayedCurrentTime(state: AppState): Double =
+    state.pendingSeek.map(_.targetSeconds).getOrElse(state.playback.currentTime)
+
   private def timelinePlayedProgress(state: AppState): Double =
     if state.playback.duration <= 0 then 0d
-    else clampProgress(state.playback.currentTime / state.playback.duration)
+    else clampProgress(displayedCurrentTime(state) / state.playback.duration)
 
   private def activeItem(state: AppState): Option[SourceItem] =
     state.activeId.flatMap(id => state.playlist.find(_.id == id))
@@ -667,11 +724,27 @@ object MediaPlayerApp extends IOWebApp:
   def render: Resource[IO, HtmlElement[IO]] =
     for
       state <- Resource.eval(SignallingRef[IO].of(AppState.initial))
+      playlistState <- Resource.eval(SignallingRef[IO].of(AppState.initial.playlist))
+      activeIdState <- Resource.eval(SignallingRef[IO].of(AppState.initial.activeId))
       menuState <- Resource.eval(SignallingRef[IO].of(MenuSnapshot.empty))
       noticeDismissRef <- Resource.eval(Ref.of[IO, Option[FiberIO[Unit]]](None))
       powerStateRef <- Resource.eval(Ref.of[IO, Option[PlaybackPowerState]](None))
       dispatcher <- Dispatcher.parallel[IO]
       controller = Controller(state, menuState, noticeDismissRef, powerStateRef, dispatcher)
+      _ <- state.discrete
+        .map(_.playlist)
+        .changesBy(_.map(_.id))(using Eq.fromUniversalEquals)
+        .evalMap(playlistState.set)
+        .compile
+        .drain
+        .background
+      _ <- state.discrete
+        .map(_.activeId)
+        .changes(using Eq.fromUniversalEquals)
+        .evalMap(activeIdState.set)
+        .compile
+        .drain
+        .background
       _ <- controller.start
       root <- div(
         cls <-- state.map { current =>
@@ -684,7 +757,7 @@ object MediaPlayerApp extends IOWebApp:
         onMouseMove --> (_.evalMap(_ => controller.notePointerActivity).drain),
         onMouseDown --> (_.evalMap(_ => controller.notePointerActivity).drain),
         titleBar(state, controller),
-        homeView(state, controller),
+        homeView(state, playlistState, activeIdState, controller),
         playerView(state, menuState, controller),
         noticeView(state),
         debugConsole(state, controller),
@@ -701,19 +774,14 @@ object MediaPlayerApp extends IOWebApp:
         cls := "titlebar-inner",
         div(
           cls := "titlebar-group",
-          button(
-            cls := "icon-button toolbar-icon-button",
-            onClick(controller.goHome),
-            span(cls := "icon-glyph icon-home"),
-            span(cls := "sr-only", "Home")
-          ),
           div(
             cls := "brand",
-            strong("Metals Media")
+            strong("Metals Media"),
+            span("Queue")
           )
         ),
         div(
-          cls := "titlebar-group toolbar-actions",
+          cls := "titlebar-group",
           span(
             cls := "status-pill",
             hidden <-- state.map(current => current.screen == Screen.Home && current.torrentStatuses.isEmpty),
@@ -751,7 +819,12 @@ object MediaPlayerApp extends IOWebApp:
       )
     )
 
-  private def homeView(state: SignallingRef[IO, AppState], controller: Controller) =
+  private def homeView(
+      state: SignallingRef[IO, AppState],
+      playlistState: SignallingRef[IO, Vector[SourceItem]],
+      activeIdState: SignallingRef[IO, Option[String]],
+      controller: Controller
+  ) =
     div(
       cls <-- state.map { current =>
         List(
@@ -774,7 +847,7 @@ object MediaPlayerApp extends IOWebApp:
         hidden <-- state.map(_.torrentStatuses.isEmpty),
         torrentPanel(state)
       ),
-      playlistPanel(state, controller)
+      playlistPanel(state, playlistState, activeIdState, controller)
     )
 
   private def torrentPanel(state: SignallingRef[IO, AppState]) =
@@ -823,14 +896,29 @@ object MediaPlayerApp extends IOWebApp:
       )
     )
 
-  private def playlistPanel(state: SignallingRef[IO, AppState], controller: Controller) =
+  private def playlistPanel(
+      state: SignallingRef[IO, AppState],
+      playlistState: SignallingRef[IO, Vector[SourceItem]],
+      activeIdState: SignallingRef[IO, Option[String]],
+      controller: Controller
+  ) =
     div(
       cls := "playlist-panel",
       div(
         cls := "panel-header",
         div(
           cls := "panel-header-row",
-          div(cls := "panel-title", "Queue"),
+          div(
+            cls := "panel-title-block",
+            div(cls := "panel-title", "Queue"),
+            div(
+              cls := "panel-subtitle",
+              state.map(current =>
+                if current.playlist.isEmpty then "Open files, paste a URL, or drop media here."
+                else s"${current.playlist.size} item${if current.playlist.size == 1 then "" else "s"}"
+              )
+            )
+          ),
           div(
             cls := "panel-actions",
             button(
@@ -850,27 +938,34 @@ object MediaPlayerApp extends IOWebApp:
       ),
       div(
         cls := "playlist-items",
-        children <-- state.map { current =>
-          if current.playlist.isEmpty then
-            List(
-              div(
-                cls := "playlist-empty",
-                div(cls := "playlist-empty-title", "Nothing queued yet"),
-                div(cls := "playlist-empty-copy", "Use Files or URL above, or drop media here.")
-              )
-            )
-          else
-            current.playlist.toList.map { item =>
-              button(
-                cls <-- state.map(currentState =>
-                  List("playlist-item", if currentState.activeId.contains(item.id) then "active" else "").filter(_.nonEmpty)
-                ),
-                onClick(controller.handlePlaylistSelection(item.id)),
-                span(cls := "playlist-item-title", item.name)
-              )
-            }
-        }
+        children <-- playlistState.map(playlistChildren(activeIdState, controller, _))
       )
+    )
+
+  private def playlistChildren(
+      activeIdState: SignallingRef[IO, Option[String]],
+      controller: Controller,
+      playlist: Vector[SourceItem]
+  ) =
+    if playlist.isEmpty then
+      List(
+        div(
+          cls := "playlist-empty",
+          div(cls := "playlist-empty-title", "Nothing queued yet"),
+          div(cls := "playlist-empty-copy", "Use Files or URL above, or drop media here.")
+        )
+      )
+    else
+      playlist.toList.map(item => playlistRow(activeIdState, controller, item))
+
+  private def playlistItemClasses(activeId: Option[String], itemId: String) =
+    List("playlist-item", if activeId.contains(itemId) then "active" else "").filter(_.nonEmpty)
+
+  private def playlistRow(activeIdState: SignallingRef[IO, Option[String]], controller: Controller, item: SourceItem) =
+    button(
+      cls <-- activeIdState.map(activeId => playlistItemClasses(activeId, item.id)),
+      onClick(controller.handlePlaylistSelection(item.id)),
+      span(cls := "playlist-item-title", item.name)
     )
 
   private def playerView(
@@ -955,7 +1050,7 @@ object MediaPlayerApp extends IOWebApp:
             stepAttr := "1",
             value <-- state.map(current =>
               if current.playback.duration <= 0 then "0"
-              else (timelinePlayedProgress(current) * 1000d).toInt.toString
+              else math.round(timelinePlayedProgress(current) * 1000d).toString
             ),
             onInput --> (_.evalMap(_ =>
               self.value.get.flatMap(value =>
@@ -976,7 +1071,7 @@ object MediaPlayerApp extends IOWebApp:
                 .map(status => f" • ${status.availableRanges.map(_.end).maxOption.getOrElse(0d) * 100d}%.0f%% ready")
                 .getOrElse("")
 
-            s"${formatTime(current.playback.currentTime)} / ${formatTime(current.playback.duration)}$torrentHint"
+            s"${formatTime(displayedCurrentTime(current))} / ${formatTime(current.playback.duration)}$torrentHint"
           }
         )
       ),

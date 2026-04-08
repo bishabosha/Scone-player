@@ -7,3 +7,6 @@ electron/native/build/
 electron/native/build-support/
 electron/generated/
 dist/
+public/icon.png
+public/icon.icns
+public/icon.iconset/

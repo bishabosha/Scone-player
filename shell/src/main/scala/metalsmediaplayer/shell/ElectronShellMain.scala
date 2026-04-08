@@ -594,8 +594,8 @@ object ElectronShellMain extends IOApp.Simple:
       val options = js.Dynamic.literal(
         width = 1480,
         height = 920,
-        minWidth = 960,
-        minHeight = 620,
+        minWidth = 720,
+        minHeight = 460,
         backgroundColor = "#00000000",
         transparent = true,
         autoHideMenuBar = true,
