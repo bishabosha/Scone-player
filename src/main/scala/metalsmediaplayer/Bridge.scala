@@ -61,8 +61,11 @@ object ShellBridge:
   def setPlayerVisible(visible: Boolean): IO[Unit] =
     promiseToIO(mediaShell.setPlayerVisible(visible).asInstanceOf[js.Promise[js.Any]]).void
 
-  def loadPlayerItem(item: SourceItem): IO[Unit] =
-    promiseToIO(mediaShell.loadPlayerItem(JsonSupport.toJson(item)).asInstanceOf[js.Promise[js.Any]]).void
+  def preparePlayerItem(item: SourceItem, loadRequestId: Long): IO[PlayerReadyAck] =
+    promiseToIO(
+      mediaShell.preparePlayerItem(JsonSupport.toJson(PlayerPrepareRequest(item, loadRequestId))).asInstanceOf[js.Promise[String]]
+    )
+      .flatMap(decodeResponse[PlayerReadyAck])
 
   def playerPlay: IO[Unit] =
     promiseToIO(mediaShell.playerPlay().asInstanceOf[js.Promise[js.Any]]).void

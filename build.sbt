@@ -70,6 +70,7 @@ lazy val shell = project
     commonScalaJsSettings,
     scalaJSUseMainModuleInitializer := true,
     scalaJSLinkerConfig ~= (_.withModuleKind(ModuleKind.ESModule)),
+    Compile / fastLinkJS / scalaJSLinkerConfig ~= (_.withSourceMap(false)),
     Compile / fastLinkJS / scalaJSLinkerOutputDirectory := rootDir / "electron" / "generated" / "dev" / "shell",
     Compile / fullLinkJS / scalaJSLinkerOutputDirectory := rootDir / "electron" / "generated" / "prod" / "shell"
   )
@@ -83,6 +84,7 @@ lazy val preload = project
     commonScalaJsSettings,
     scalaJSUseMainModuleInitializer := true,
     scalaJSLinkerConfig ~= (_.withModuleKind(ModuleKind.CommonJSModule)),
+    Compile / fastLinkJS / scalaJSLinkerConfig ~= (_.withSourceMap(false)),
     Compile / fastLinkJS / scalaJSLinkerOutputDirectory := rootDir / "electron" / "generated" / "dev" / "preload",
     Compile / fullLinkJS / scalaJSLinkerOutputDirectory := rootDir / "electron" / "generated" / "prod" / "preload"
   )
@@ -130,6 +132,7 @@ lazy val root = project
     scalaJSLinkerConfig ~= { _.withModuleKind(ModuleKind.ESModule)
       .withModuleSplitStyle(ModuleSplitStyle.SmallModulesFor(List("metalsmediaplayer")))
     },
+    Compile / fastLinkJS / scalaJSLinkerConfig ~= (_.withSourceMap(false)),
     buildNativeAddon := {
       val log = streams.value.log
       val python = sys.env.getOrElse("PYTHON", "/usr/bin/python3")

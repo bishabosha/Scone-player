@@ -104,6 +104,7 @@ object TrackInfo:
 
 final case class PlaybackSnapshot(
     active: Boolean,
+    loaded: Boolean,
     currentTime: Double,
     duration: Double,
     paused: Boolean,
@@ -114,11 +115,30 @@ final case class PlaybackSnapshot(
     ended: Boolean,
     buffered: Double,
     audioTracks: List[TrackInfo],
-    subtitleTracks: List[TrackInfo]
+    subtitleTracks: List[TrackInfo],
+    itemId: Option[String] = None,
+    loadRequestId: Option[Long] = None
 )
 object PlaybackSnapshot:
   given Encoder[PlaybackSnapshot] = deriveEncoder
   given Decoder[PlaybackSnapshot] = deriveDecoder
+
+final case class PlayerPrepareRequest(
+    item: SourceItem,
+    loadRequestId: Long
+)
+object PlayerPrepareRequest:
+  given Encoder[PlayerPrepareRequest] = deriveEncoder
+  given Decoder[PlayerPrepareRequest] = deriveDecoder
+
+final case class PlayerReadyAck(
+    attached: Boolean,
+    visible: Boolean,
+    snapshot: PlaybackSnapshot
+)
+object PlayerReadyAck:
+  given Encoder[PlayerReadyAck] = deriveEncoder
+  given Decoder[PlayerReadyAck] = deriveDecoder
 
 final case class PlaybackPowerState(
     playing: Boolean,
@@ -133,6 +153,7 @@ final case class ShellEventEnvelope(
     items: Option[List[SourceItem]] = None,
     errors: Option[List[String]] = None,
     status: Option[TorrentStatus] = None,
+    playback: Option[PlaybackSnapshot] = None,
     name: Option[String] = None,
     message: Option[String] = None
 )

@@ -7,13 +7,12 @@ import cats.kernel.Eq
 import cats.effect.{FiberIO, IO, Ref, Resource}
 import cats.effect.std.Dispatcher
 import cats.syntax.all.*
-import fs2.Stream
 import fs2.concurrent.SignallingRef
 import fs2.dom.HtmlElement
 import metalsmediaplayer.shared.*
 import org.scalajs.dom
 
-import scala.concurrent.duration.DurationInt
+import scala.concurrent.duration.{DurationInt, DurationLong}
 import scala.scalajs.js
 import scala.scalajs.js.JSConverters.*
 
@@ -67,6 +66,7 @@ object AppState:
   val emptyPlayback: PlaybackSnapshot =
     PlaybackSnapshot(
       active = false,
+      loaded = false,
       currentTime = 0,
       duration = 0,
       paused = true,
@@ -108,7 +108,9 @@ object MediaPlayerApp extends IOWebApp:
       state: SignallingRef[IO, AppState],
       menuState: SignallingRef[IO, MenuSnapshot],
       noticeDismissRef: Ref[IO, Option[FiberIO[Unit]]],
+      chromeHideRef: Ref[IO, Option[FiberIO[Unit]]],
       powerStateRef: Ref[IO, Option[PlaybackPowerState]],
+      loadRequestRef: Ref[IO, Long],
       dispatcher: Dispatcher[IO]
   ):
     private val interactionThrottleMillis = 120L
@@ -150,6 +152,15 @@ object MediaPlayerApp extends IOWebApp:
     private def cancelNoticeDismiss: IO[Unit] =
       noticeDismissRef.getAndSet(None).flatMap(_.traverse_(_.cancel))
 
+    private def cancelChromeHide: IO[Unit] =
+      chromeHideRef.getAndSet(None).flatMap(_.traverse_(_.cancel))
+
+    private def nextLoadRequestId: IO[Long] =
+      loadRequestRef.modify(current => {
+        val next = current + 1L
+        (next, next)
+      })
+
     private def scheduleNoticeDismiss(
         notice: Notice,
         delay: scala.concurrent.duration.FiniteDuration
@@ -163,17 +174,107 @@ object MediaPlayerApp extends IOWebApp:
         state.update(_.copy(notice = Some(notice), chromeVisible = true)) *>
         autoDismissAfter.traverse_(delay => scheduleNoticeDismiss(notice, delay))
 
+    private def chromeAutoHideEligible(current: AppState): Boolean =
+      current.screen == Screen.Player &&
+        current.playback.active &&
+        current.playback.loaded &&
+        !current.playback.paused &&
+        !current.playback.ended &&
+        current.menuOpen.isEmpty &&
+        !current.urlModalOpen
+
+    private def syncChromeAutoHide: IO[Unit] =
+      nowMillis.flatMap { now =>
+        state.get.flatMap { current =>
+          if !chromeAutoHideEligible(current) then
+            cancelChromeHide *>
+              (if current.chromeVisible || current.screen == Screen.Home then IO.unit
+               else state.update(_.copy(chromeVisible = true)))
+          else
+            val delayMillis = (current.lastInteractionAt + 2600L - now).max(0L)
+            cancelChromeHide *>
+              (IO.sleep(delayMillis.millis) *>
+                state.update { latest =>
+                  if chromeAutoHideEligible(latest) && System.currentTimeMillis() - latest.lastInteractionAt >= 2600L then
+                    latest.copy(chromeVisible = false)
+                  else latest
+                }).handleErrorWith(reportAsyncError("chrome hide", _)).start.flatMap(fiber => chromeHideRef.set(Some(fiber)))
+        }
+      }
+
+    private def playbackAnimation: Resource[IO, Unit] =
+      Resource.make {
+        IO {
+          var cancelled = false
+          var handle = 0
+          var lastFrameAt = 0.0
+
+          def scheduleNext(): Unit =
+            if !cancelled then
+              handle =
+                dom.window.requestAnimationFrame((timestamp: Double) => {
+                  val deltaSeconds =
+                    if lastFrameAt <= 0.0 then 0.0
+                    else ((timestamp - lastFrameAt) / 1000.0).max(0.0)
+                  lastFrameAt = timestamp
+                  fireAndReport("playback animation")(advancePlaybackClock(deltaSeconds))
+                  scheduleNext()
+                })
+
+          scheduleNext()
+          () =>
+            cancelled = true
+            if handle != 0 then dom.window.cancelAnimationFrame(handle)
+        }
+      }(cancel => IO(cancel())).void
+
+    private def advancePlaybackClock(deltaSeconds: Double): IO[Unit] =
+      if deltaSeconds <= 0d then IO.unit
+      else
+        state.modify { current =>
+          val duration = effectiveDuration(current)
+          val canAdvance =
+            current.screen == Screen.Player &&
+              current.pendingSeek.isEmpty &&
+              current.playback.active &&
+              current.playback.loaded &&
+              !current.playback.paused &&
+              !current.playback.ended
+
+          if !canAdvance then (current, false)
+          else
+            val rawNext = current.playback.currentTime + deltaSeconds
+            val nextTime =
+              if duration > 0d then rawNext.min(duration)
+              else rawNext
+            val reachedEnd = duration > 0d && nextTime >= duration
+            val nextState =
+              current.copy(
+                playback = current.playback.copy(
+                  currentTime = nextTime,
+                  paused = if reachedEnd then true else current.playback.paused,
+                  ended = reachedEnd || current.playback.ended
+                )
+              )
+            (nextState, reachedEnd)
+        }.flatMap { reachedEnd =>
+          if reachedEnd then
+            syncPlaybackPowerState(PlaybackPowerState(playing = false, paused = true)) *>
+              cancelChromeHide *>
+              state.update(_.copy(chromeVisible = true))
+          else IO.unit
+        }
+
     def start: Resource[IO, Unit] =
       for
         _ <- ShellBridge.subscribe(dispatcher)(raw => handleShellEvent(raw).handleErrorWith(reportAsyncError("shell event", _)))
         _ <- keyboardShortcuts
+        _ <- playbackAnimation
         _ <- Resource.eval(ShellBridge.rendererReady)
         _ <- Resource.eval(ShellBridge.setPlayerVisible(false))
         _ <- Resource.eval(ShellBridge.debugUiEnabled.flatMap(enabled => state.update(_.copy(debugUiEnabled = enabled))))
         _ <- Resource.eval(ShellBridge.debugLogPath.flatMap(path => logDebug(s"debug log file: $path")))
         _ <- Resource.eval(ShellBridge.consumePendingLaunches.flatMap(handleResponse(_, autoPlay = true)))
-        _ <- playbackLoop.compile.drain.handleErrorWith(reportAsyncError("playback loop", _)).background
-        _ <- chromeLoop.compile.drain.handleErrorWith(reportAsyncError("chrome loop", _)).background
       yield ()
 
     def noteInteraction: IO[Unit] =
@@ -184,7 +285,7 @@ object MediaPlayerApp extends IOWebApp:
 
           if shouldRefreshTimestamp then current.copy(chromeVisible = true, lastInteractionAt = now)
           else current
-        }
+        } *> syncChromeAutoHide
       }
 
     def notePointerActivity: IO[Unit] =
@@ -273,7 +374,7 @@ object MediaPlayerApp extends IOWebApp:
       }(listener => IO(dom.window.removeEventListener("keydown", listener, true))).void
 
     private def setUrlModal(open: Boolean): IO[Unit] =
-      state.update(_.copy(urlModalOpen = open, menuOpen = None, chromeVisible = true))
+      state.update(_.copy(urlModalOpen = open, menuOpen = None, chromeVisible = true)) *> syncChromeAutoHide
 
     def openUrlModal: IO[Unit] =
       noteInteraction *> setUrlModal(true)
@@ -309,8 +410,16 @@ object MediaPlayerApp extends IOWebApp:
       }
 
     def openMediaFiles: IO[Unit] =
-      logDebug("open media dialog requested") *>
-        noteInteraction *> ShellBridge.openMediaDialog.flatMap(handleResponse(_, autoPlay = true))
+      IO.uncancelable { _ =>
+        logDebug("open media dialog requested") *>
+          noteInteraction *>
+          ShellBridge.openMediaDialog
+            .flatMap(handleResponse(_, autoPlay = true))
+            .handleErrorWith { error =>
+              logDebug(s"open media dialog failed: ${errorText(error)}") *>
+                showNotice(Notice("Open failed", errorText(error)), Some(4.seconds))
+            }
+      }
 
     def openSubtitleDialog: IO[Unit] =
       noteInteraction *> ShellBridge.openSubtitleDialog.flatMap {
@@ -329,7 +438,7 @@ object MediaPlayerApp extends IOWebApp:
       }
 
     def goHome: IO[Unit] =
-      pause *>
+      cancelChromeHide *>
         state.update(
           _.copy(
             screen = Screen.Home,
@@ -341,31 +450,43 @@ object MediaPlayerApp extends IOWebApp:
           )
         ) *>
         syncPlaybackPowerState(PlaybackPowerState(playing = false, paused = true)) *>
-        menuState.set(MenuSnapshot.empty)
+        menuState.set(MenuSnapshot.empty) *>
+        IO(
+          fireAndReport("go home shell cleanup")(
+            ShellBridge.playerPause *> ShellBridge.setPlayerVisible(false)
+          )
+        )
 
     def openMenu(name: String): IO[Unit] =
       state.get.flatMap { current =>
         val wasAlreadyOpen = current.menuOpen.contains(name)
-        val openingTrackMenu = name == "audio" || name == "subtitles"
-
         state.update(_.copy(menuOpen = Some(name), chromeVisible = true)) *>
           logDebug(s"menu open: $name${if wasAlreadyOpen then " (already open)" else ""}") *>
-          (if openingTrackMenu && !wasAlreadyOpen then refreshPlayback(includeTracks = true) else IO.unit)
+          syncChromeAutoHide
       }
 
     def closeMenus: IO[Unit] =
       state.update { current =>
         if current.menuOpen.isDefined then current.copy(menuOpen = None) else current
-      }
+      } *> syncChromeAutoHide
+
+    private def prioritizeStreamItem(item: SourceItem): IO[Unit] =
+      item.streamSessionId.zip(item.streamIndex).headOption match
+        case None => IO.unit
+        case Some((sessionId, fileIndex)) =>
+          IO(
+            fireAndReport("prioritize torrent file")(
+              ShellBridge.selectTorrentFile(sessionId, fileIndex).void
+            )
+          )
 
     def activateItem(item: SourceItem): IO[Unit] =
       for
         _ <- logDebug(s"activate item name=${item.name} type=${item.sourceType} hls=${item.isHls}")
         _ <- noteInteraction
-        resolvedItem <- item.streamSessionId.zip(item.streamIndex).headOption match
-          case Some((sessionId, fileIndex)) =>
-            ShellBridge.selectTorrentFile(sessionId, fileIndex).map(_.getOrElse(item))
-          case None => IO.pure(item)
+        _ <- prioritizeStreamItem(item)
+        resolvedItem <- IO.pure(item)
+        loadRequestId <- nextLoadRequestId
         _ <- IO.uncancelable { _ =>
           state.update { current =>
             current.copy(
@@ -373,7 +494,7 @@ object MediaPlayerApp extends IOWebApp:
                 if existing.id == item.id then resolvedItem else existing
               },
               activeId = Some(resolvedItem.id),
-              playback = AppState.emptyPlayback,
+              playback = AppState.emptyPlayback.copy(itemId = Some(resolvedItem.id), loadRequestId = Some(loadRequestId)),
               screen = Screen.Player,
               menuOpen = None,
               chromeVisible = true,
@@ -387,7 +508,7 @@ object MediaPlayerApp extends IOWebApp:
                 subtitleCandidates = resolvedItem.subtitleCandidates
               )
             ) *>
-            loadSource(resolvedItem) *>
+            loadSource(resolvedItem, loadRequestId) *>
             IO.cede *>
             focusPlayerShell
         }
@@ -419,15 +540,29 @@ object MediaPlayerApp extends IOWebApp:
     def togglePlayPause: IO[Unit] =
       state.get.flatMap(current => if current.playback.paused then play else pause)
 
+    private def applyPlaybackIntent(paused: Boolean): IO[Unit] =
+      state.modify { current =>
+        val nextPlayback =
+          current.playback.copy(
+            active = if paused then current.playback.active else (current.playback.active || current.playback.loaded),
+            paused = paused,
+            ended = if paused then current.playback.ended else false
+          )
+
+        (current.copy(playback = nextPlayback), nextPlayback)
+      }.flatMap { nextPlayback =>
+        syncPlaybackPowerState(PlaybackPowerState(playing = nextPlayback.active, paused = nextPlayback.paused))
+      }
+
     def play: IO[Unit] =
-      ShellBridge.playerPlay
+      applyPlaybackIntent(paused = false) *> ShellBridge.playerPlay
 
     def pause: IO[Unit] =
-      ShellBridge.playerPause
+      applyPlaybackIntent(paused = true) *> ShellBridge.playerPause
 
     def seekPercent(percent: Double): IO[Unit] =
       state.get.flatMap { current =>
-        val duration = current.playback.duration
+        val duration = effectiveDuration(current)
         if duration <= 0 then IO.unit
         else
           val targetSeconds = duration * percent.max(0d).min(1d)
@@ -438,7 +573,7 @@ object MediaPlayerApp extends IOWebApp:
     def seekRelative(deltaSeconds: Double): IO[Unit] =
       state.get.flatMap { current =>
         val base = current.pendingSeek.map(_.targetSeconds).getOrElse(current.playback.currentTime)
-        val duration = current.playback.duration
+        val duration = effectiveDuration(current)
         val targetSeconds =
           if duration > 0 then (base + deltaSeconds).max(0d).min(duration)
           else (base + deltaSeconds).max(0d)
@@ -458,47 +593,25 @@ object MediaPlayerApp extends IOWebApp:
 
     def selectSubtitle(trackId: String): IO[Unit] =
       logDebug(s"subtitle select requested: $trackId") *>
-        ShellBridge.playerSelectSubtitle(trackId) *>
-        waitForSubtitleSelection(trackId).flatMap {
-          case Some(_) =>
-            logDebug(s"subtitle select confirmed: $trackId")
-          case None =>
-            logDebug(s"subtitle select not confirmed: $trackId") *>
-              showNotice(
-                Notice(
-                  "Subtitle selection didn’t stick",
-                  "The native player did not confirm that subtitle track. Try another track or reattach the subtitle file."
-                ),
-                Some(4.seconds)
-              )
-        }
+        closeMenus *>
+        ShellBridge.playerSelectSubtitle(trackId)
 
     def selectAudio(trackId: String): IO[Unit] =
-      ShellBridge.playerSelectAudio(trackId) *> IO.sleep(120.millis) *> refreshPlayback(includeTracks = true)
+      closeMenus *> ShellBridge.playerSelectAudio(trackId)
 
     def attachSubtitleCandidate(candidate: SubtitleCandidate): IO[Unit] =
       state.get.flatMap { current =>
-        val previousTrackIds =
-          current.playback.subtitleTracks.iterator.map(_.id).filterNot(_ == "subtitle-off").toSet
-
         logDebug(s"subtitle attach requested: ${candidate.name}") *>
           ShellBridge.playerAddSubtitle(candidate) *>
           rememberSubtitleCandidate(candidate) *>
-          waitForSubtitleTrack(previousTrackIds, candidate).flatMap {
-            case Some(track) =>
-              logDebug(s"subtitle attach discovered track=${track.id} label=${track.label}") *>
-                selectSubtitle(track.id)
-            case None =>
-              refreshPlayback() *>
-                logDebug(s"subtitle attach pending: ${candidate.name}") *>
-                showNotice(
-                  Notice(
-                    "Subtitle attached",
-                    s"${candidate.name} was added. If it does not appear selected yet, reopen the subtitle menu in a moment."
-                  ),
-                  Some(4.seconds)
-                )
-          }
+          closeMenus *>
+          showNotice(
+            Notice(
+              "Subtitle attached",
+              s"${candidate.name} was added. Reopen the subtitle menu if you want to choose it."
+            ),
+            Some(4.seconds)
+          )
       }
 
     def handleDroppedFiles(paths: List[String]): IO[Unit] =
@@ -515,6 +628,14 @@ object MediaPlayerApp extends IOWebApp:
           case "torrent-status" =>
             event.status.traverse_(status =>
               state.update(current => current.copy(torrentStatuses = current.torrentStatuses.updated(status.sessionId, status)))
+            )
+          case "playback" =>
+            event.playback.traverse_(snapshot =>
+              state.get.flatMap { current =>
+                if current.screen == Screen.Player then
+                  syncPlaybackSnapshot(snapshot, includeTracks = true).flatMap(_ => syncChromeAutoHide)
+                else IO.unit
+              }
             )
           case "command" =>
             event.name match
@@ -542,77 +663,12 @@ object MediaPlayerApp extends IOWebApp:
         showNotice(Notice(title, error), if response.items.nonEmpty then Some(4.seconds) else None)
       } *> (if autoPlay then response.items.headOption.traverse_(activateItem) else IO.unit)
 
-    private def playbackLoop: Stream[IO, Unit] =
-      Stream.repeatEval {
-        state.get.flatMap { current =>
-          val interval =
-            if current.menuOpen.isDefined then 900.millis
-            else if current.chromeVisible || current.urlModalOpen then 650.millis
-            else 350.millis
-
-          refreshPlayback() *> IO.sleep(interval)
-        }
-      }
-
-    private def chromeLoop: Stream[IO, Unit] =
-      Stream.awakeEvery[IO](500.millis).evalMap { _ =>
-        state.get.flatMap { current =>
-          val shouldHide =
-            current.screen == Screen.Player &&
-              current.playback.active &&
-              !current.playback.paused &&
-              current.menuOpen.isEmpty &&
-              !current.urlModalOpen &&
-              System.currentTimeMillis() - current.lastInteractionAt > 2600L
-
-          if shouldHide && current.chromeVisible then state.update(_.copy(chromeVisible = false))
-          else IO.unit
-        }
-      }
-
     private def syncPlaybackPowerState(next: PlaybackPowerState): IO[Unit] =
       powerStateRef.modify { current =>
         if current.contains(next) then (current, false)
         else (Some(next), true)
       }.flatMap { changed =>
         if changed then ShellBridge.setPlaybackState(next) else IO.unit
-      }
-
-    private def isSubtitleSelected(snapshot: PlaybackSnapshot, trackId: String): Boolean =
-      snapshot.subtitleTracks.exists(track => track.id == trackId && track.selected)
-
-    private def firstNewSubtitleTrack(
-        snapshot: PlaybackSnapshot,
-        previousTrackIds: Set[String],
-        candidate: SubtitleCandidate
-    ): Option[TrackInfo] =
-      val available = snapshot.subtitleTracks.filterNot(_.id == "subtitle-off")
-      available.find(track => !previousTrackIds.contains(track.id))
-        .orElse(available.find(track => track.label.equalsIgnoreCase(candidate.name)))
-        .orElse(available.lastOption)
-
-    private def waitForSubtitleSelection(
-        trackId: String,
-        attempts: Int = 10,
-        delay: scala.concurrent.duration.FiniteDuration = 140.millis
-    ): IO[Option[PlaybackSnapshot]] =
-      refreshPlaybackSnapshot(includeTracks = true).flatMap { snapshot =>
-        if isSubtitleSelected(snapshot, trackId) then IO.pure(Some(snapshot))
-        else if attempts <= 1 then IO.pure(None)
-        else IO.sleep(delay) *> waitForSubtitleSelection(trackId, attempts - 1, delay)
-      }
-
-    private def waitForSubtitleTrack(
-        previousTrackIds: Set[String],
-        candidate: SubtitleCandidate,
-        attempts: Int = 12,
-        delay: scala.concurrent.duration.FiniteDuration = 180.millis
-    ): IO[Option[TrackInfo]] =
-      refreshPlaybackSnapshot(includeTracks = true).flatMap { snapshot =>
-        firstNewSubtitleTrack(snapshot, previousTrackIds, candidate) match
-          case Some(track) => IO.pure(Some(track))
-          case None if attempts <= 1 => IO.pure(None)
-          case None => IO.sleep(delay) *> waitForSubtitleTrack(previousTrackIds, candidate, attempts - 1, delay)
       }
 
     private def rememberSubtitleCandidate(candidate: SubtitleCandidate): IO[Unit] =
@@ -632,12 +688,16 @@ object MediaPlayerApp extends IOWebApp:
         else current.copy(subtitleCandidates = current.subtitleCandidates :+ candidate)
       }
 
-    private def loadSource(item: SourceItem): IO[Unit] =
+    private def loadSource(item: SourceItem, loadRequestId: Long): IO[Unit] =
       logDebug(
         s"load source type=${item.sourceType} path=${item.path.getOrElse("-")} playbackUrl=${item.playbackUrl.take(180)}"
       ) *>
-        ShellBridge.setPlayerVisible(true) *>
-        ShellBridge.loadPlayerItem(item)
+        ShellBridge.preparePlayerItem(item, loadRequestId).flatMap { ready =>
+          logDebug(
+            s"player ready attached=${ready.attached} visible=${ready.visible} loaded=${ready.snapshot.loaded} active=${ready.snapshot.active} requestId=${ready.snapshot.loadRequestId.getOrElse(-1L)}"
+          ) *>
+            syncPlaybackSnapshot(ready.snapshot, includeTracks = true).flatMap(_ => syncChromeAutoHide)
+        }
 
     private def mergeSnapshotTracks(current: PlaybackSnapshot, snapshot: PlaybackSnapshot, includeTracks: Boolean): PlaybackSnapshot =
       if includeTracks then snapshot
@@ -649,19 +709,26 @@ object MediaPlayerApp extends IOWebApp:
 
     private def syncPlaybackSnapshot(snapshot: PlaybackSnapshot, includeTracks: Boolean): IO[PlaybackSnapshot] =
       state.modify { current =>
-        val mergedSnapshot = mergeSnapshotTracks(current.playback, snapshot, includeTracks)
-        val now = System.currentTimeMillis()
-        val nextPending =
-          current.pendingSeek.filter { pending =>
-            val closeEnough = math.abs(snapshot.currentTime - pending.targetSeconds) <= 1.0
-            !closeEnough && (now - pending.issuedAtMillis) <= 2000L
-          }
-        val displaySnapshot =
-          nextPending match
-            case Some(pending) => mergedSnapshot.copy(currentTime = pending.targetSeconds)
-            case None => mergedSnapshot
+        val staleRequest =
+          current.playback.loadRequestId.exists(expected => snapshot.loadRequestId.forall(_ != expected))
+        val staleItem =
+          current.activeId.exists(expected => snapshot.itemId.forall(_ != expected))
 
-        (current.copy(playback = displaySnapshot, pendingSeek = nextPending), displaySnapshot)
+        if staleRequest || staleItem then (current, current.playback)
+        else
+          val mergedSnapshot = mergeSnapshotTracks(current.playback, snapshot, includeTracks)
+          val now = System.currentTimeMillis()
+          val nextPending =
+            current.pendingSeek.filter { pending =>
+              val closeEnough = math.abs(snapshot.currentTime - pending.targetSeconds) <= 1.0
+              !closeEnough && (now - pending.issuedAtMillis) <= 2000L
+            }
+          val displaySnapshot =
+            nextPending match
+              case Some(pending) => mergedSnapshot.copy(currentTime = pending.targetSeconds)
+              case None => mergedSnapshot
+
+          (current.copy(playback = displaySnapshot, pendingSeek = nextPending), displaySnapshot)
       }.flatMap { mergedSnapshot =>
         val powerState = PlaybackPowerState(playing = mergedSnapshot.active, paused = mergedSnapshot.paused)
         syncPlaybackPowerState(powerState) *>
@@ -670,19 +737,6 @@ object MediaPlayerApp extends IOWebApp:
            else IO.unit) *>
           IO.pure(mergedSnapshot)
       }
-
-    private def refreshPlaybackSnapshot(includeTracks: Boolean = false): IO[PlaybackSnapshot] =
-      ShellBridge.playerSnapshot(includeTracks).attempt.flatMap {
-        case Left(_) =>
-          state.update(_.copy(playback = AppState.emptyPlayback, pendingSeek = None)) *>
-            syncPlaybackPowerState(PlaybackPowerState(playing = false, paused = true)) *>
-            IO.pure(AppState.emptyPlayback)
-        case Right(snapshot) =>
-          syncPlaybackSnapshot(snapshot, includeTracks)
-      }
-
-    private def refreshPlayback(includeTracks: Boolean = false): IO[Unit] =
-      refreshPlaybackSnapshot(includeTracks).void
 
   private def formatTime(seconds: Double): String =
     val total = math.max(0L, seconds.toLong)
@@ -697,21 +751,69 @@ object MediaPlayerApp extends IOWebApp:
     else if bytesPerSecond >= 1024 then f"${bytesPerSecond / 1024}%.1f KB/s"
     else f"$bytesPerSecond%.0f B/s"
 
+  private def formatPercent(value: Double): String =
+    f"${clampProgress(value) * 100d}%.0f%%"
+
   private def clampProgress(value: Double): Double =
     value.max(0d).min(1d)
 
   private def displayedCurrentTime(state: AppState): Double =
     state.pendingSeek.map(_.targetSeconds).getOrElse(state.playback.currentTime)
 
+  private def effectiveDuration(state: AppState): Double =
+    if state.playback.duration > 0d then state.playback.duration
+    else activeItem(state).flatMap(item => state.probes.get(item.id).map(_.duration)).filter(_ > 0d).getOrElse(0d)
+
   private def timelinePlayedProgress(state: AppState): Double =
-    if state.playback.duration <= 0 then 0d
-    else clampProgress(displayedCurrentTime(state) / state.playback.duration)
+    val duration = effectiveDuration(state)
+    if duration <= 0 then 0d
+    else clampProgress(displayedCurrentTime(state) / duration)
 
   private def activeItem(state: AppState): Option[SourceItem] =
     state.activeId.flatMap(id => state.playlist.find(_.id == id))
 
   private def currentTorrentStatus(state: AppState): Option[TorrentStatus] =
     activeItem(state).flatMap(_.streamSessionId).flatMap(state.torrentStatuses.get)
+
+  private def playerMetadataText(state: AppState): String =
+    currentTorrentStatus(state)
+      .map { status =>
+        val peers = s"${status.peers} peer${if status.peers == 1 then "" else "s"}"
+        s"${status.phase} • $peers"
+      }
+      .orElse(activeItem(state).map { item =>
+        state.probes
+          .get(item.id)
+          .flatMap(_.formatName)
+          .map(format => s"${item.sourceType} • $format")
+          .getOrElse(item.sourceType)
+      })
+      .getOrElse("Ready")
+
+  private def torrentReadyProgress(status: TorrentStatus): Double =
+    clampProgress(
+      status.availableRanges.map(_.end).maxOption
+        .orElse(Option.when(status.currentFileProgress > 0d)(status.currentFileProgress))
+        .getOrElse(status.progress)
+    )
+
+  private def torrentAheadProgress(state: AppState, status: TorrentStatus): Double =
+    clampProgress(torrentReadyProgress(status) - timelinePlayedProgress(state))
+
+  private def torrentHealthLabel(state: AppState, status: TorrentStatus): String =
+    val ahead = torrentAheadProgress(state, status)
+    if status.phase == "complete" then "Ready"
+    else if status.peers <= 0 && ahead < 0.02d then "Waiting"
+    else if ahead >= 0.20d then "Healthy"
+    else if ahead >= 0.08d then "Streaming"
+    else if ahead >= 0.02d then "Tight"
+    else "Catching Up"
+
+  private def torrentHealthClass(state: AppState, status: TorrentStatus): String =
+    val ahead = torrentAheadProgress(state, status)
+    if status.phase == "complete" || ahead >= 0.20d then "is-good"
+    else if ahead >= 0.05d then "is-warn"
+    else "is-alert"
 
   private def timelineDownloadRanges(state: AppState): List[ProgressSpan] =
     currentTorrentStatus(state)
@@ -728,9 +830,11 @@ object MediaPlayerApp extends IOWebApp:
       activeIdState <- Resource.eval(SignallingRef[IO].of(AppState.initial.activeId))
       menuState <- Resource.eval(SignallingRef[IO].of(MenuSnapshot.empty))
       noticeDismissRef <- Resource.eval(Ref.of[IO, Option[FiberIO[Unit]]](None))
+      chromeHideRef <- Resource.eval(Ref.of[IO, Option[FiberIO[Unit]]](None))
       powerStateRef <- Resource.eval(Ref.of[IO, Option[PlaybackPowerState]](None))
+      loadRequestRef <- Resource.eval(Ref.of[IO, Long](0L))
       dispatcher <- Dispatcher.parallel[IO]
-      controller = Controller(state, menuState, noticeDismissRef, powerStateRef, dispatcher)
+      controller = Controller(state, menuState, noticeDismissRef, chromeHideRef, powerStateRef, loadRequestRef, dispatcher)
       _ <- state.discrete
         .map(_.playlist)
         .changesBy(_.map(_.id))(using Eq.fromUniversalEquals)
@@ -804,6 +908,10 @@ object MediaPlayerApp extends IOWebApp:
           div(
             cls := "player-titlebar-name",
             state.map(current => activeItem(current).map(_.name).getOrElse("Now Playing"))
+          ),
+          div(
+            cls := "player-titlebar-meta",
+            state.map(playerMetadataText)
           )
         )
       ),
@@ -1005,6 +1113,44 @@ object MediaPlayerApp extends IOWebApp:
                   ))
                   .getOrElse("Pick an item from the playlist to start playback.")
               }
+            ),
+            div(
+              cls := "overlay-health-row",
+              hidden <-- state.map(current => currentTorrentStatus(current).isEmpty),
+              span(
+                cls <-- state.map { current =>
+                  currentTorrentStatus(current)
+                    .map(status => List("overlay-health-pill", "overlay-health-emphasis", torrentHealthClass(current, status)))
+                    .getOrElse(List("overlay-health-pill", "overlay-health-emphasis"))
+                },
+                state.map(current =>
+                  currentTorrentStatus(current).map(status => torrentHealthLabel(current, status)).getOrElse("")
+                )
+              ),
+              span(
+                cls := "overlay-health-pill",
+                state.map(current =>
+                  currentTorrentStatus(current).map(status => s"${status.peers} peers").getOrElse("")
+                )
+              ),
+              span(
+                cls := "overlay-health-pill",
+                state.map(current =>
+                  currentTorrentStatus(current).map(status => s"↓ ${formatRate(status.downloadSpeed)}").getOrElse("")
+                )
+              ),
+              span(
+                cls := "overlay-health-pill",
+                state.map(current =>
+                  currentTorrentStatus(current).map(status => s"${formatPercent(torrentAheadProgress(current, status))} ahead").getOrElse("")
+                )
+              ),
+              span(
+                cls := "overlay-health-pill",
+                state.map(current =>
+                  currentTorrentStatus(current).map(status => s"${formatPercent(torrentReadyProgress(status))} ready").getOrElse("")
+                )
+              )
             )
           )
         ),
@@ -1049,7 +1195,7 @@ object MediaPlayerApp extends IOWebApp:
             maxAttr := "1000",
             stepAttr := "1",
             value <-- state.map(current =>
-              if current.playback.duration <= 0 then "0"
+              if effectiveDuration(current) <= 0 then "0"
               else math.round(timelinePlayedProgress(current) * 1000d).toString
             ),
             onInput --> (_.evalMap(_ =>
@@ -1065,13 +1211,7 @@ object MediaPlayerApp extends IOWebApp:
         span(
           cls := "timeline-times",
           state.map { current =>
-            val torrentHint =
-              currentTorrentStatus(current)
-                .filter(_.availableRanges.nonEmpty)
-                .map(status => f" • ${status.availableRanges.map(_.end).maxOption.getOrElse(0d) * 100d}%.0f%% ready")
-                .getOrElse("")
-
-            s"${formatTime(displayedCurrentTime(current))} / ${formatTime(current.playback.duration)}$torrentHint"
+            s"${formatTime(displayedCurrentTime(current))} / ${formatTime(effectiveDuration(current))}"
           }
         )
       ),

@@ -33,8 +33,8 @@ object PreloadMain:
       ElectronModule.ipcRenderer.invoke("playback:set-state", payloadJson)),
     setPlayerVisible = js.Any.fromFunction1((visible: Boolean) =>
       ElectronModule.ipcRenderer.invoke("player:set-visible", visible)),
-    loadPlayerItem = js.Any.fromFunction1((itemJson: String) =>
-      ElectronModule.ipcRenderer.invoke("player:load-item", itemJson)),
+    preparePlayerItem = js.Any.fromFunction1((itemJson: String) =>
+      ElectronModule.ipcRenderer.invoke("player:prepare-item", itemJson)),
     playerPlay = js.Any.fromFunction0(() => ElectronModule.ipcRenderer.invoke("player:play")),
     playerPause = js.Any.fromFunction0(() => ElectronModule.ipcRenderer.invoke("player:pause")),
     playerStop = js.Any.fromFunction0(() => ElectronModule.ipcRenderer.invoke("player:stop")),

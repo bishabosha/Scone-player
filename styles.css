@@ -587,6 +587,16 @@ textarea:focus {
   height: 100%;
   overflow: hidden;
   background: transparent;
+  outline: none;
+  border: 0;
+  box-shadow: none;
+}
+
+.player-shell:focus,
+.player-shell:focus-visible {
+  outline: none;
+  border: 0;
+  box-shadow: none;
 }
 
 .player-surface {
@@ -705,7 +715,7 @@ textarea:focus {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 0;
+  gap: 1px;
 }
 
 .player-titlebar-kicker {
@@ -721,6 +731,17 @@ textarea:focus {
   font-size: 0.74rem;
   font-weight: 600;
   letter-spacing: 0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.player-titlebar-meta {
+  color: rgba(255, 255, 255, 0.76);
+  font-size: 0.67rem;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  line-height: 1.2;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -828,6 +849,47 @@ textarea:focus {
   line-height: 1.34;
   max-width: 54ch;
   text-shadow: none;
+}
+
+.overlay-health-row {
+  margin-top: 7px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.overlay-health-pill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: #1d2026;
+  color: #dce5ef;
+  font-size: 0.67rem;
+  font-weight: 560;
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
+}
+
+.overlay-health-emphasis {
+  color: #f7fbff;
+}
+
+.overlay-health-emphasis.is-good {
+  background: #1c2a25;
+  color: #bdeccf;
+}
+
+.overlay-health-emphasis.is-warn {
+  background: #2b271d;
+  color: #f1ddb0;
+}
+
+.overlay-health-emphasis.is-alert {
+  background: #2c2020;
+  color: #f2b9b9;
 }
 
 .timeline-card {
