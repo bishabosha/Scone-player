@@ -32,6 +32,7 @@ final case class MenuSnapshot(
 
 final case class PendingSeek(
     targetSeconds: Double,
+    originSeconds: Double,
     issuedAtMillis: Long
 )
 
@@ -115,6 +116,18 @@ object MediaPlayerApp extends IOWebApp:
   ):
     private val interactionThrottleMillis = 120L
     private val transientNoticeDuration = 3.seconds
+    private val chromeAutoHideDelayMillis = 2600L
+    private val playbackPollWhilePlaying = 200.millis
+    private val playbackPollWhileLoaded = 350.millis
+    private val playbackPollWhileIdle = 1.second
+    private val pendingSeekToleranceSeconds = 1.0d
+    private val pendingSeekTimeoutMillis = 2000L
+    private val smoothForwardIgnoreSeconds = 0.30d
+    private val smoothForwardBlendLimitSeconds = 1.20d
+    private val smoothForwardBlendRatio = 0.35d
+    private val smoothBackwardIgnoreSeconds = 0.45d
+    private val smoothBackwardBlendLimitSeconds = 1.50d
+    private val smoothBackwardBlendRatio = 0.15d
 
     private def errorText(error: Throwable): String =
       Option(error.getMessage).filter(_.nonEmpty).getOrElse(error.toString)
@@ -191,16 +204,59 @@ object MediaPlayerApp extends IOWebApp:
               (if current.chromeVisible || current.screen == Screen.Home then IO.unit
                else state.update(_.copy(chromeVisible = true)))
           else
-            val delayMillis = (current.lastInteractionAt + 2600L - now).max(0L)
+            val delayMillis = (current.lastInteractionAt + chromeAutoHideDelayMillis - now).max(0L)
             cancelChromeHide *>
               (IO.sleep(delayMillis.millis) *>
                 state.update { latest =>
-                  if chromeAutoHideEligible(latest) && System.currentTimeMillis() - latest.lastInteractionAt >= 2600L then
+                  if chromeAutoHideEligible(latest) && System.currentTimeMillis() - latest.lastInteractionAt >= chromeAutoHideDelayMillis then
                     latest.copy(chromeVisible = false)
                   else latest
                 }).handleErrorWith(reportAsyncError("chrome hide", _)).start.flatMap(fiber => chromeHideRef.set(Some(fiber)))
         }
       }
+
+    private def playbackClockRunning(playback: PlaybackSnapshot): Boolean =
+      playback.active &&
+        playback.loaded &&
+        !playback.paused &&
+        !playback.ended
+
+    private def shouldPollPlaybackSnapshots(current: AppState): Boolean =
+      current.screen == Screen.Player &&
+        (current.playback.active || current.playback.loaded || current.activeId.nonEmpty)
+
+    private def canAdvancePlaybackClock(current: AppState): Boolean =
+      current.screen == Screen.Player &&
+        current.pendingSeek.isEmpty &&
+        playbackClockRunning(current.playback)
+
+    private def playbackBaseTime(current: AppState): Double =
+      current.pendingSeek.map(_.targetSeconds).getOrElse(current.playback.currentTime)
+
+    private def playbackSnapshotPollDelay(current: AppState): scala.concurrent.duration.FiniteDuration =
+      if current.screen == Screen.Player && playbackClockRunning(current.playback) then playbackPollWhilePlaying
+      else if shouldPollPlaybackSnapshots(current) then playbackPollWhileLoaded
+      else playbackPollWhileIdle
+
+    private def playbackSnapshotPollStep: IO[Unit] =
+      state.get.flatMap { current =>
+        val poll =
+          if shouldPollPlaybackSnapshots(current) then
+            ShellBridge.playerSnapshot(includeTracks = false)
+              .flatMap(snapshot => syncPlaybackSnapshot(snapshot, includeTracks = false).void)
+              .handleErrorWith(error => logDebug(s"renderer playback poll failed: ${errorText(error)}"))
+          else IO.unit
+
+        poll *> IO.sleep(playbackSnapshotPollDelay(current))
+      }
+
+    private def playbackSnapshotPolling: Resource[IO, Unit] =
+      Resource.make {
+        playbackSnapshotPollStep
+          .foreverM
+          .handleErrorWith(reportAsyncError("renderer playback poller", _))
+          .start
+      }(_.cancel).void
 
     private def playbackAnimation: Resource[IO, Unit] =
       Resource.make {
@@ -233,15 +289,7 @@ object MediaPlayerApp extends IOWebApp:
       else
         state.modify { current =>
           val duration = effectiveDuration(current)
-          val canAdvance =
-            current.screen == Screen.Player &&
-              current.pendingSeek.isEmpty &&
-              current.playback.active &&
-              current.playback.loaded &&
-              !current.playback.paused &&
-              !current.playback.ended
-
-          if !canAdvance then (current, false)
+          if !canAdvancePlaybackClock(current) then (current, false)
           else
             val rawNext = current.playback.currentTime + deltaSeconds
             val nextTime =
@@ -271,6 +319,7 @@ object MediaPlayerApp extends IOWebApp:
         _ <- keyboardShortcuts
         _ <- playbackAnimation
         _ <- Resource.eval(ShellBridge.rendererReady)
+        _ <- playbackSnapshotPolling
         _ <- Resource.eval(ShellBridge.setPlayerVisible(false))
         _ <- Resource.eval(ShellBridge.debugUiEnabled.flatMap(enabled => state.update(_.copy(debugUiEnabled = enabled))))
         _ <- Resource.eval(ShellBridge.debugLogPath.flatMap(path => logDebug(s"debug log file: $path")))
@@ -560,26 +609,38 @@ object MediaPlayerApp extends IOWebApp:
     def pause: IO[Unit] =
       applyPlaybackIntent(paused = true) *> ShellBridge.playerPause
 
+    private def optimisticSeekPlayback(playback: PlaybackSnapshot, targetSeconds: Double): PlaybackSnapshot =
+      playback.copy(currentTime = targetSeconds, ended = false)
+
+    private def applySeekUiState(current: AppState, targetSeconds: Double, issuedAtMillis: Long): AppState =
+      if current.playback.paused then
+        current.copy(
+          pendingSeek = Some(PendingSeek(targetSeconds, playbackBaseTime(current), issuedAtMillis))
+        )
+      else
+        current.copy(
+          playback = optimisticSeekPlayback(current.playback, targetSeconds),
+          pendingSeek = None
+        )
+
+    private def updateSeekUi(targetSeconds: Double): IO[Unit] =
+      nowMillis.flatMap(issuedAtMillis => state.update(current => applySeekUiState(current, targetSeconds, issuedAtMillis)))
+
     def seekPercent(percent: Double): IO[Unit] =
       state.get.flatMap { current =>
         val duration = effectiveDuration(current)
         if duration <= 0 then IO.unit
         else
-          val targetSeconds = duration * percent.max(0d).min(1d)
-          state.update(_.copy(pendingSeek = Some(PendingSeek(targetSeconds, System.currentTimeMillis())))) *>
-            ShellBridge.playerSetTime(targetSeconds)
+          val targetSeconds = clampPlaybackTime(duration * percent.max(0d).min(1d), duration)
+          updateSeekUi(targetSeconds) *> ShellBridge.playerSetTime(targetSeconds)
       }
 
     def seekRelative(deltaSeconds: Double): IO[Unit] =
       state.get.flatMap { current =>
-        val base = current.pendingSeek.map(_.targetSeconds).getOrElse(current.playback.currentTime)
+        val base = playbackBaseTime(current)
         val duration = effectiveDuration(current)
-        val targetSeconds =
-          if duration > 0 then (base + deltaSeconds).max(0d).min(duration)
-          else (base + deltaSeconds).max(0d)
-
-        state.update(_.copy(pendingSeek = Some(PendingSeek(targetSeconds, System.currentTimeMillis())))) *>
-          ShellBridge.playerSeekRelative(deltaSeconds)
+        val targetSeconds = clampPlaybackTime(base + deltaSeconds, duration)
+        updateSeekUi(targetSeconds) *> ShellBridge.playerSeekRelative(deltaSeconds)
       }
 
     def setVolume(value: Double): IO[Unit] =
@@ -633,7 +694,7 @@ object MediaPlayerApp extends IOWebApp:
             event.playback.traverse_(snapshot =>
               state.get.flatMap { current =>
                 if current.screen == Screen.Player then
-                  syncPlaybackSnapshot(snapshot, includeTracks = true).flatMap(_ => syncChromeAutoHide)
+                  syncPlaybackSnapshot(snapshot, includeTracks = event.playbackTracksIncluded.getOrElse(true)).flatMap(_ => syncChromeAutoHide)
                 else IO.unit
               }
             )
@@ -707,26 +768,63 @@ object MediaPlayerApp extends IOWebApp:
           subtitleTracks = if snapshot.subtitleTracks.nonEmpty then snapshot.subtitleTracks else current.subtitleTracks
         )
 
+    private def clampPlaybackTime(seconds: Double, duration: Double): Double =
+      val nonNegative = seconds.max(0d)
+      if duration > 0d then nonNegative.min(duration) else nonNegative
+
+    private def smoothLivePlaybackSnapshot(current: PlaybackSnapshot, snapshot: PlaybackSnapshot): PlaybackSnapshot =
+      val canSmooth =
+        playbackClockRunning(current) &&
+          playbackClockRunning(snapshot)
+
+      if !canSmooth then snapshot
+      else
+        val drift = snapshot.currentTime - current.currentTime
+        val nextTime =
+          if drift >= 0d then
+            if drift <= smoothForwardIgnoreSeconds then current.currentTime
+            else if drift <= smoothForwardBlendLimitSeconds then current.currentTime + drift * smoothForwardBlendRatio
+            else snapshot.currentTime
+          else
+            val backwardDrift = math.abs(drift)
+            if backwardDrift <= smoothBackwardIgnoreSeconds then current.currentTime
+            else if backwardDrift <= smoothBackwardBlendLimitSeconds then current.currentTime + drift * smoothBackwardBlendRatio
+            else snapshot.currentTime
+
+        snapshot.copy(currentTime = clampPlaybackTime(nextTime, snapshot.duration))
+
+    private def isStalePlaybackSnapshot(current: AppState, snapshot: PlaybackSnapshot): Boolean =
+      current.playback.loadRequestId.exists(expected => snapshot.loadRequestId.forall(_ != expected)) ||
+        current.activeId.exists(expected => snapshot.itemId.forall(_ != expected))
+
+    private def keepPendingSeek(pending: PendingSeek, snapshotCurrentTime: Double, nowMillis: Long): Boolean =
+      val closeEnough = math.abs(snapshotCurrentTime - pending.targetSeconds) <= pendingSeekToleranceSeconds
+      val crossedTarget =
+        if pending.targetSeconds >= pending.originSeconds then snapshotCurrentTime >= pending.targetSeconds
+        else snapshotCurrentTime <= pending.targetSeconds
+      !closeEnough && !crossedTarget && (nowMillis - pending.issuedAtMillis) <= pendingSeekTimeoutMillis
+
+    private def displayPlaybackSnapshot(snapshot: PlaybackSnapshot, pendingSeek: Option[PendingSeek]): PlaybackSnapshot =
+      pendingSeek match
+        case Some(pending) => snapshot.copy(currentTime = pending.targetSeconds)
+        case None => snapshot
+
+    private def mergeIncomingPlaybackSnapshot(
+        current: PlaybackSnapshot,
+        snapshot: PlaybackSnapshot,
+        includeTracks: Boolean
+    ): PlaybackSnapshot =
+      smoothLivePlaybackSnapshot(current, mergeSnapshotTracks(current, snapshot, includeTracks))
+
     private def syncPlaybackSnapshot(snapshot: PlaybackSnapshot, includeTracks: Boolean): IO[PlaybackSnapshot] =
       state.modify { current =>
-        val staleRequest =
-          current.playback.loadRequestId.exists(expected => snapshot.loadRequestId.forall(_ != expected))
-        val staleItem =
-          current.activeId.exists(expected => snapshot.itemId.forall(_ != expected))
-
-        if staleRequest || staleItem then (current, current.playback)
+        if isStalePlaybackSnapshot(current, snapshot) then (current, current.playback)
         else
-          val mergedSnapshot = mergeSnapshotTracks(current.playback, snapshot, includeTracks)
+          val mergedSnapshot = mergeIncomingPlaybackSnapshot(current.playback, snapshot, includeTracks)
           val now = System.currentTimeMillis()
           val nextPending =
-            current.pendingSeek.filter { pending =>
-              val closeEnough = math.abs(snapshot.currentTime - pending.targetSeconds) <= 1.0
-              !closeEnough && (now - pending.issuedAtMillis) <= 2000L
-            }
-          val displaySnapshot =
-            nextPending match
-              case Some(pending) => mergedSnapshot.copy(currentTime = pending.targetSeconds)
-              case None => mergedSnapshot
+            current.pendingSeek.filter(pending => keepPendingSeek(pending, snapshot.currentTime, now))
+          val displaySnapshot = displayPlaybackSnapshot(mergedSnapshot, nextPending)
 
           (current.copy(playback = displaySnapshot, pendingSeek = nextPending), displaySnapshot)
       }.flatMap { mergedSnapshot =>

@@ -154,6 +154,7 @@ final case class ShellEventEnvelope(
     errors: Option[List[String]] = None,
     status: Option[TorrentStatus] = None,
     playback: Option[PlaybackSnapshot] = None,
+    playbackTracksIncluded: Option[Boolean] = None,
     name: Option[String] = None,
     message: Option[String] = None
 )
