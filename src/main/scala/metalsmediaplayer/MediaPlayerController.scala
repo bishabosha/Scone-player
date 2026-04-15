@@ -96,10 +96,14 @@ private[metalsmediaplayer] final class MediaPlayerController(
       state.update(_.copy(notice = Some(notice), chromeVisible = true)) *>
       autoDismissAfter.traverse_(delay => scheduleNoticeDismiss(notice, delay))
 
+  private def hasPlaybackSession(current: AppState): Boolean =
+    current.playback.active ||
+      current.playback.loaded ||
+      current.activeId.nonEmpty
+
   private def chromeAutoHideEligible(current: AppState): Boolean =
     current.screen == Screen.Player &&
-      current.playback.active &&
-      current.playback.loaded &&
+      hasPlaybackSession(current) &&
       !current.playback.paused &&
       !current.playback.ended &&
       current.menuOpen.isEmpty &&
@@ -132,7 +136,7 @@ private[metalsmediaplayer] final class MediaPlayerController(
 
   private def shouldPollPlaybackSnapshots(current: AppState): Boolean =
     current.screen == Screen.Player &&
-      (current.playback.active || current.playback.loaded || current.activeId.nonEmpty)
+      hasPlaybackSession(current)
 
   private def canAdvancePlaybackClock(current: AppState): Boolean =
     current.screen == Screen.Player &&
