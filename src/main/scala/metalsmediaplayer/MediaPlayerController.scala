@@ -233,6 +233,7 @@ private[metalsmediaplayer] final class MediaPlayerController(
     for
       _ <- ShellBridge.subscribe(dispatcher)(raw => handleShellEvent(raw).handleErrorWith(reportAsyncError("shell event", _)))
       _ <- keyboardShortcuts
+      _ <- windowLifecycle
       _ <- playbackAnimation
       _ <- Resource.eval(ShellBridge.rendererReady)
       _ <- playbackSnapshotPolling
@@ -337,6 +338,44 @@ private[metalsmediaplayer] final class MediaPlayerController(
         listener
       }
     }(listener => IO(dom.window.removeEventListener("keydown", listener, true))).void
+
+  private def documentHidden: Boolean =
+    dom.document.asInstanceOf[js.Dynamic].selectDynamic("hidden").asInstanceOf[js.UndefOr[Boolean]].getOrElse(false)
+
+  private def refreshPlayerWindowState: IO[Unit] =
+    state.get.flatMap { current =>
+      if current.screen != Screen.Player then IO.unit
+      else
+        reclaimPlayerFocus *>
+          ShellBridge.playerSnapshot(includeTracks = false)
+            .flatMap(snapshot => syncPlaybackSnapshot(snapshot, includeTracks = false).void)
+            .handleErrorWith(error => logDebug(s"window activation playback refresh failed: ${errorText(error)}")) *>
+          syncChromeAutoHide
+    }
+
+  private def windowLifecycle: Resource[IO, Unit] =
+    Resource.make {
+      IO {
+        val pointerListener: js.Function1[dom.Event, Unit] = _ =>
+          fireAndReport("window pointer activity")(notePointerActivity)
+        val focusListener: js.Function1[dom.Event, Unit] = _ =>
+          fireAndReport("window focus refresh")(refreshPlayerWindowState)
+        val visibilityListener: js.Function1[dom.Event, Unit] = _ =>
+          if documentHidden then fireAndReport("window hide")(cancelChromeHide)
+          else fireAndReport("window visibility refresh")(refreshPlayerWindowState)
+
+        dom.window.addEventListener("mousemove", pointerListener, true)
+        dom.window.addEventListener("mousedown", pointerListener, true)
+        dom.window.addEventListener("focus", focusListener, true)
+        dom.document.addEventListener("visibilitychange", visibilityListener, true)
+
+        () =>
+          dom.window.removeEventListener("mousemove", pointerListener, true)
+          dom.window.removeEventListener("mousedown", pointerListener, true)
+          dom.window.removeEventListener("focus", focusListener, true)
+          dom.document.removeEventListener("visibilitychange", visibilityListener, true)
+      }
+    }(dispose => IO(dispose())).void
 
   private def setUrlModal(open: Boolean): IO[Unit] =
     state.update(_.copy(urlModalOpen = open, menuOpen = None, chromeVisible = true)) *> syncChromeAutoHide
