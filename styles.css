@@ -21,6 +21,10 @@
   --shadow-soft: none;
   --glow: none;
   --window-controls-clearance: 40px;
+  --player-safe-top: clamp(12px, 2vh, 20px);
+  --player-safe-inline: clamp(16px, 3vw, 34px);
+  --player-safe-bottom: clamp(10px, 1.6vh, 18px);
+  --player-panel-inline-padding: clamp(12px, 2vw, 22px);
   font-family: "SF Pro Display", "Neue Haas Grotesk Display Pro", "Avenir Next", "Inter Tight", sans-serif;
 }
 
@@ -658,8 +662,9 @@ textarea:focus {
 }
 
 .overlay-top {
-  padding-top: calc(var(--window-controls-clearance) + 8px);
-  padding-inline: 8px;
+  padding-top: calc(var(--window-controls-clearance) + var(--player-safe-top));
+  padding-inline-start: max(var(--player-safe-inline), env(safe-area-inset-left));
+  padding-inline-end: max(var(--player-safe-inline), env(safe-area-inset-right));
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -670,25 +675,26 @@ textarea:focus {
 }
 
 .overlay-bottom {
-  padding-inline: 0;
-  padding-bottom: 0;
+  padding-inline-start: max(var(--player-safe-inline), env(safe-area-inset-left));
+  padding-inline-end: max(var(--player-safe-inline), env(safe-area-inset-right));
+  padding-bottom: max(var(--player-safe-bottom), env(safe-area-inset-bottom));
   position: relative;
   z-index: 1;
 }
 
 .player-overlay-panel {
-  width: calc(100% + 2px);
-  margin: 0 -1px -2px;
+  width: 100%;
+  margin: 0;
   position: relative;
   isolation: isolate;
   overflow: visible;
   z-index: 4;
-  padding: 5px 8px 3px;
+  padding: 5px var(--player-panel-inline-padding) 4px;
   display: flex;
   flex-direction: column;
   gap: 3px;
   pointer-events: auto;
-  border-radius: 16px 16px 0 0;
+  border-radius: 18px;
   border: 0;
   background: #17181c;
   -webkit-backdrop-filter: none;
@@ -1593,14 +1599,15 @@ textarea:focus {
   .player-overlay-panel {
     width: 100%;
     margin-bottom: 0;
-    padding: 6px 8px 4px;
+    padding: 6px 12px 5px;
     gap: 4px;
   }
 
   .overlay-top {
     width: 100%;
-    padding-top: calc(var(--window-controls-clearance) + 6px);
-    padding-inline: 8px;
+    padding-top: calc(var(--window-controls-clearance) + 10px);
+    padding-inline-start: max(12px, env(safe-area-inset-left));
+    padding-inline-end: max(12px, env(safe-area-inset-right));
     gap: 6px;
   }
 
