@@ -47,6 +47,27 @@ object MediaPlayerApp extends IOWebApp:
         .compile
         .drain
         .background
+      _ <- state.discrete
+        .map(current =>
+          (
+            current.screen,
+            current.activeId,
+            current.playback.active,
+            current.playback.loaded,
+            current.playback.paused,
+            current.playback.ended,
+            current.menuOpen,
+            current.urlModalOpen,
+            current.notice.isDefined,
+            current.chromeVisible,
+            current.lastInteractionAt
+          )
+        )
+        .changes(using Eq.fromUniversalEquals)
+        .evalMap(_ => controller.reconcileChromeAutoHide)
+        .compile
+        .drain
+        .background
       _ <- controller.start
       root <- div(
         cls <-- state.map { current =>

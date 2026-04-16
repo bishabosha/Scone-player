@@ -89,12 +89,15 @@ private[metalsmediaplayer] final class MediaPlayerController(
   ): IO[Unit] =
     (IO.sleep(delay) *> state.update { current =>
       if current.notice.contains(notice) then current.copy(notice = None) else current
-    }).handleErrorWith(reportAsyncError("notice dismiss", _)).start.flatMap(fiber => noticeDismissRef.set(Some(fiber)))
+    } *> syncChromeAutoHide).handleErrorWith(reportAsyncError("notice dismiss", _)).start.flatMap(fiber => noticeDismissRef.set(Some(fiber)))
 
   private def showNotice(notice: Notice, autoDismissAfter: Option[scala.concurrent.duration.FiniteDuration] = Some(transientNoticeDuration)): IO[Unit] =
-    cancelNoticeDismiss *>
-      state.update(_.copy(notice = Some(notice), chromeVisible = true)) *>
-      autoDismissAfter.traverse_(delay => scheduleNoticeDismiss(notice, delay))
+    nowMillis.flatMap { now =>
+      cancelNoticeDismiss *>
+        state.update(_.copy(notice = Some(notice), chromeVisible = true, lastInteractionAt = now)) *>
+        syncChromeAutoHide *>
+        autoDismissAfter.traverse_(delay => scheduleNoticeDismiss(notice, delay))
+    }
 
   private def hasPlaybackSession(current: AppState): Boolean =
     current.playback.active ||
@@ -354,7 +357,10 @@ private[metalsmediaplayer] final class MediaPlayerController(
     state.update(_.copy(dropActive = active))
 
   def clearNotice: IO[Unit] =
-    cancelNoticeDismiss *> state.update(_.copy(notice = None))
+    cancelNoticeDismiss *> state.update(_.copy(notice = None)) *> syncChromeAutoHide
+
+  def reconcileChromeAutoHide: IO[Unit] =
+    syncChromeAutoHide
 
   def copyDebugLog: IO[Unit] =
     state.get.flatMap { current =>
