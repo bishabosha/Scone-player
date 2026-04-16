@@ -17,6 +17,10 @@ ThisBuild / scalaVersion := "3.8.2"
 
 val rootDir = file(".")
 val nativeDir = rootDir / "electron" / "native"
+val vendoredBackendDir = rootDir / "vendor" / "backend"
+val vendoredBackendHeader = vendoredBackendDir / "include" / "backend" / "backend.h"
+val vendoredBackendLib = vendoredBackendDir / "lib" / "libbackend.dylib"
+val vendoredBackendCoreLib = vendoredBackendDir / "lib" / "libbackendcore.dylib"
 val stagedBackendScalaLib = nativeDir / "build-support" / "libbackendscala.a"
 val nativeAddonOutput = nativeDir / "build" / "Release" / "backend_player.node"
 val nativeAddonSources = Seq(
@@ -24,6 +28,9 @@ val nativeAddonSources = Seq(
   rootDir / "package-lock.json",
   rootDir / "build.sbt",
   rootDir / "project" / "plugins.sbt",
+  vendoredBackendHeader,
+  vendoredBackendLib,
+  vendoredBackendCoreLib,
   nativeDir / "binding.gyp",
   nativeDir / "backend_player.mm",
   nativeDir / "backend_player_scala.h"
@@ -41,6 +48,9 @@ def runCommand(command: Seq[String], cwd: File, log: Logger, env: (String, Strin
 
 def newestMtime(files: Iterable[File]): Long =
   files.iterator.filter(_.exists).map(_.lastModified).foldLeft(0L)(math.max)
+
+def missingFiles(files: Iterable[File]): Seq[File] =
+  files.iterator.filterNot(_.exists).toSeq
 
 lazy val commonScalaJsSettings = Seq(
   libraryDependencies ++= Seq(
@@ -137,6 +147,13 @@ lazy val root = project
       val log = streams.value.log
       val python = sys.env.getOrElse("PYTHON", "/usr/bin/python3")
       val stagedLib = (backendNative / stageBackendScalaLib).value
+      val missingBackendInputs = missingFiles(Seq(vendoredBackendHeader, vendoredBackendLib, vendoredBackendCoreLib))
+      if (missingBackendInputs.nonEmpty) {
+        sys.error(
+          s"Vendored BACKEND files are missing: ${missingBackendInputs.map(_.getAbsolutePath).mkString(", ")}. " +
+            "Run ./scripts/vendor_backend.sh (or npm run backend:vendor) to copy BACKEND into vendor/backend."
+        )
+      }
       val inputs = (nativeAddonSources :+ stagedLib).filter(_.exists).toSet
       val shouldRebuild =
         !nativeAddonOutput.exists || newestMtime(inputs) > nativeAddonOutput.lastModified
