@@ -12,3 +12,5 @@ dist/
 public/icon.png
 public/icon.icns
 public/icon.iconset/
+.bsp/
+.metals/
