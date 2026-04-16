@@ -441,6 +441,32 @@ textarea:focus {
   font-size: 0.72rem;
 }
 
+.torrent-card-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 10px;
+}
+
+.torrent-card-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: #17181b;
+  color: color-mix(in srgb, var(--danger) 78%, white 22%);
+  font-size: 0.72rem;
+  font-weight: 620;
+  letter-spacing: 0.01em;
+}
+
+.torrent-card-action:hover,
+.torrent-card-action:focus-visible {
+  background: #1d1f24;
+  color: #ffd7de;
+}
+
 .torrent-empty {
   padding: 16px;
 }

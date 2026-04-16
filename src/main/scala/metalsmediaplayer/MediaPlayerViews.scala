@@ -138,12 +138,12 @@ private[metalsmediaplayer] object MediaPlayerViews:
       div(
         cls := "home-columns",
         hidden <-- state.map(_.torrentStatuses.isEmpty),
-        torrentPanel(state)
+        torrentPanel(state, controller)
       ),
       playlistPanel(state, playlistState, activeIdState, controller)
     )
 
-  def torrentPanel(state: SignallingRef[IO, AppState]) =
+  def torrentPanel(state: SignallingRef[IO, AppState], controller: MediaPlayerController) =
     div(
       cls := "torrent-panel",
       hidden <-- state.map(_.torrentStatuses.isEmpty),
@@ -163,9 +163,7 @@ private[metalsmediaplayer] object MediaPlayerViews:
             current.torrentStatuses.values.toList.map { status =>
               val visibleProgress =
                 if status.currentFileProgress > 0 then status.currentFileProgress else status.progress
-
-              div(
-                cls := "torrent-card",
+              val header =
                 div(
                   cls := "torrent-card-head",
                   div(
@@ -174,16 +172,50 @@ private[metalsmediaplayer] object MediaPlayerViews:
                     div(cls := "torrent-meta", status.currentFileName.orElse(Some(status.message)).getOrElse(status.phase))
                   ),
                   div(cls := "torrent-percent", f"${visibleProgress * 100}%.0f%%")
-                ),
+                )
+              val progress =
                 div(
                   cls := "torrent-progress-track",
                   div(
                     cls := "torrent-progress-fill",
                     styleAttr := f"width: ${visibleProgress * 100}%.3f%%;"
                   )
-                ),
-                div(cls := "torrent-stats", span(s"${status.peers} peers"))
-              )
+                )
+              val stats =
+                if status.uploadSpeed > 0d then
+                  div(
+                    cls := "torrent-stats",
+                    span(s"${status.peers} peers"),
+                    span(s"↑ ${formatRate(status.uploadSpeed)}")
+                  )
+                else
+                  div(
+                    cls := "torrent-stats",
+                    span(s"${status.peers} peers")
+                  )
+
+              if status.phase == "complete" then
+                div(
+                  cls := "torrent-card",
+                  header,
+                  progress,
+                  stats,
+                  div(
+                    cls := "torrent-card-actions",
+                    button(
+                      cls := "torrent-card-action",
+                      onClick(controller.stopSeeding(status.sessionId)),
+                      "Stop seeding"
+                    )
+                  )
+                )
+              else
+                div(
+                  cls := "torrent-card",
+                  header,
+                  progress,
+                  stats
+                )
             }
         }
       )

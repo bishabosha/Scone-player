@@ -442,6 +442,52 @@ private[metalsmediaplayer] final class MediaPlayerController(
           )
         )
 
+  private def removeTorrentSessionState(current: AppState, sessionId: String): (AppState, Boolean) =
+    val removedItems = current.playlist.filter(_.streamSessionId.contains(sessionId))
+    val removedItemIds = removedItems.iterator.map(_.id).toSet
+    val removedActive = current.activeId.exists(removedItemIds.contains)
+
+    val nextState =
+      current.copy(
+        screen = if removedActive then Screen.Home else current.screen,
+        playlist = current.playlist.filterNot(_.streamSessionId.contains(sessionId)),
+        activeId = current.activeId.filterNot(removedItemIds.contains),
+        playback = if removedActive then AppState.emptyPlayback else current.playback,
+        torrentStatuses = current.torrentStatuses - sessionId,
+        chromeVisible = if removedActive then true else current.chromeVisible,
+        menuOpen = if removedActive then None else current.menuOpen,
+        pendingSeek = if removedActive then None else current.pendingSeek,
+        probes = current.probes.removedAll(removedItemIds)
+      )
+
+    (nextState, removedActive)
+
+  def stopSeeding(sessionId: String): IO[Unit] =
+    noteInteraction *>
+      ShellBridge.closeTorrentSession(sessionId).attempt.flatMap {
+        case Left(error) =>
+          showNotice(Notice("Stop seeding failed", errorText(error)), Some(4.seconds))
+        case Right(_) =>
+          state.modify(current => removeTorrentSessionState(current, sessionId)).flatMap { removedActive =>
+            val cleanup =
+              if removedActive then
+                cancelChromeHide *>
+                  menuState.set(MenuSnapshot.empty) *>
+                  syncPlaybackPowerState(PlaybackPowerState(playing = false, paused = true)) *>
+                  (ShellBridge.playerPause *> ShellBridge.setPlayerVisible(false)).attempt.void
+              else IO.unit
+
+            cleanup *>
+              showNotice(
+                Notice(
+                  "Seeding stopped",
+                  "The torrent session was closed and removed from the transfers list."
+                ),
+                Some(3.seconds)
+              )
+          }
+      }
+
   def activateItem(item: SourceItem): IO[Unit] =
     for
       _ <- logDebug(s"activate item name=${item.name} type=${item.sourceType} hls=${item.isHls}")

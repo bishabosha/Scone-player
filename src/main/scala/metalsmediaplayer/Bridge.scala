@@ -39,6 +39,9 @@ object ShellBridge:
     promiseToIO(mediaShell.selectTorrentFile(sessionId, fileIndex).asInstanceOf[js.Promise[String]])
       .flatMap(decodeResponse[Option[SourceItem]])
 
+  def closeTorrentSession(sessionId: String): IO[Unit] =
+    promiseToIO(mediaShell.closeTorrentSession(sessionId).asInstanceOf[js.Promise[js.Any]]).void
+
   def inspect(item: SourceItem): IO[Option[MediaProbe]] =
     promiseToIO(mediaShell.inspect(JsonSupport.toJson(item)).asInstanceOf[js.Promise[String]])
       .flatMap(decodeResponse[Option[MediaProbe]])
