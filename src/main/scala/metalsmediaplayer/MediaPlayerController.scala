@@ -513,7 +513,8 @@ private[metalsmediaplayer] final class MediaPlayerController(
 
       (current.copy(playback = nextPlayback), nextPlayback)
     }.flatMap { nextPlayback =>
-      syncPlaybackPowerState(PlaybackPowerState(playing = nextPlayback.active, paused = nextPlayback.paused))
+      syncPlaybackPowerState(PlaybackPowerState(playing = nextPlayback.active, paused = nextPlayback.paused)) *>
+        syncChromeAutoHide
     }
 
   def play: IO[Unit] =
