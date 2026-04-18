@@ -3,6 +3,7 @@ package metalsmediaplayer.shell
 import metalsmediaplayer.shared.SourceItem
 import metalsmediaplayer.shared.ProgressSpan
 import metalsmediaplayer.shared.TorrentStatus
+import metalsmediaplayer.shared.DiscoveredPlayerPluginBridge
 
 import scala.scalajs.js
 import scala.scalajs.js.annotation.JSImport
@@ -75,25 +76,6 @@ object ChildProcessModule extends js.Object
 @js.native
 @JSImport("node:url", JSImport.Namespace)
 object UrlModule extends js.Object
-
-@js.native
-trait NativePlayerAddon extends js.Object:
-  def attach(handle: js.Any): Unit = js.native
-  def syncToHost(): Unit = js.native
-  def dispose(): Unit = js.native
-  def setVisible(visible: Boolean): Unit = js.native
-  def load(targetType: Int, target: String, options: js.Array[String], subtitleUris: js.Array[String]): Unit = js.native
-  def play(): Unit = js.native
-  def pause(): Unit = js.native
-  def stop(): Unit = js.native
-  def seekRelative(deltaSeconds: Double): Unit = js.native
-  def setTime(seconds: Double): Unit = js.native
-  def setVolume(volume: Double): Unit = js.native
-  def setMuted(muted: Boolean): Unit = js.native
-  def selectAudio(trackId: Int): Unit = js.native
-  def selectSubtitle(trackId: Int): Unit = js.native
-  def addSubtitle(uri: String): Unit = js.native
-  def snapshot(includeTracks: Boolean): String = js.native
 
 final case class TorrentSession(
     sessionId: String,

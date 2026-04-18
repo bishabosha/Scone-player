@@ -25,6 +25,7 @@ private[metalsmediaplayer] final class MediaPlayerController(
 
   private val interactionThrottleMillis = 120L
   private val transientNoticeDuration = 3.seconds
+  private val playbackFailureNoticeDuration = 6.seconds
   private val chromeAutoHideDelayMillis = 2600L
   private val chromeAutoHideWatchdogInterval = 250.millis
   private val playbackPollWhilePlaying = 200.millis
@@ -103,7 +104,7 @@ private[metalsmediaplayer] final class MediaPlayerController(
   private def hasPlaybackSession(current: AppState): Boolean =
     current.playback.active ||
       current.playback.loaded ||
-      current.activeId.nonEmpty
+      (current.activeId.nonEmpty && current.playbackProblem.isEmpty)
 
   private def chromeAutoHideEligible(current: AppState): Boolean =
     current.screen == Screen.Player &&
@@ -246,6 +247,7 @@ private[metalsmediaplayer] final class MediaPlayerController(
       _ <- Resource.eval(ShellBridge.setPlayerVisible(false))
       _ <- Resource.eval(ShellBridge.debugUiEnabled.flatMap(enabled => state.update(_.copy(debugUiEnabled = enabled))))
       _ <- Resource.eval(ShellBridge.debugLogPath.flatMap(path => logDebug(s"debug log file: $path")))
+      _ <- Resource.eval(reportPlayerPluginStatus)
       _ <- Resource.eval(ShellBridge.consumePendingLaunches.flatMap(handleResponse(_, autoPlay = true)))
     yield ()
 
@@ -480,6 +482,7 @@ private[metalsmediaplayer] final class MediaPlayerController(
           screen = Screen.Home,
           activeId = None,
           playback = AppState.emptyPlayback,
+          playbackProblem = None,
           chromeVisible = true,
           menuOpen = None,
           pendingSeek = None
@@ -527,6 +530,7 @@ private[metalsmediaplayer] final class MediaPlayerController(
         playlist = current.playlist.filterNot(_.streamSessionId.contains(sessionId)),
         activeId = current.activeId.filterNot(removedItemIds.contains),
         playback = if removedActive then AppState.emptyPlayback else current.playback,
+        playbackProblem = if removedActive then None else current.playbackProblem,
         torrentStatuses = current.torrentStatuses - sessionId,
         chromeVisible = if removedActive then true else current.chromeVisible,
         menuOpen = if removedActive then None else current.menuOpen,
@@ -577,6 +581,7 @@ private[metalsmediaplayer] final class MediaPlayerController(
             },
             activeId = Some(resolvedItem.id),
             playback = AppState.emptyPlayback.copy(itemId = Some(resolvedItem.id), loadRequestId = Some(loadRequestId)),
+            playbackProblem = None,
             screen = Screen.Player,
             menuOpen = None,
             chromeVisible = true,
@@ -789,15 +794,93 @@ private[metalsmediaplayer] final class MediaPlayerController(
       else current.copy(subtitleCandidates = current.subtitleCandidates :+ candidate)
     }
 
+  private def playerPluginStatus: IO[(List[PlayerPluginDescriptor], List[String])] =
+    ShellBridge.listPlayerPlugins.attempt.flatMap {
+      case Right(plugins) =>
+        ShellBridge.listPlayerPluginLoadErrors.handleErrorWith { error =>
+          logDebug(s"player plugin load error query failed: ${errorText(error)}").as(List.empty[String])
+        }.map(errors => (plugins, errors))
+      case Left(error) =>
+        logDebug(s"player plugin query failed: ${errorText(error)}") *>
+          ShellBridge.listPlayerPluginLoadErrors.handleErrorWith { nested =>
+            logDebug(s"player plugin load error query failed: ${errorText(nested)}").as(List.empty[String])
+          }.map(errors => (List.empty[PlayerPluginDescriptor], errors))
+    }
+
+  private def noPlayerPluginMessage(loadErrors: List[String]): String =
+    loadErrors.headOption match
+      case Some(loadError) => s"No player plugin is available. $loadError"
+      case None =>
+        "No player plugin is available. Install a player plugin in the app's player-plugins folder and reopen the app."
+
+  private def playbackFailureMessage(error: Throwable, loadErrors: List[String]): String =
+    val message = errorText(error)
+    if message == "No player plugin is available." then noPlayerPluginMessage(loadErrors)
+    else message
+
+  private def reportPlayerPluginStatus: IO[Unit] =
+    playerPluginStatus.flatMap { case (plugins, loadErrors) =>
+      val pluginText =
+        if plugins.isEmpty then "(none)"
+        else plugins.map(_.id).mkString(", ")
+      val loadErrorText =
+        if loadErrors.isEmpty then "(none)"
+        else loadErrors.mkString(" | ")
+
+      logDebug(s"player plugins available=$pluginText loadErrors=$loadErrorText") *>
+        (if plugins.isEmpty && loadErrors.nonEmpty then
+           showNotice(Notice("Player plugin load failed", loadErrors.head), Some(playbackFailureNoticeDuration))
+         else IO.unit)
+    }
+
+  private def showPlaybackProblem(itemId: String, loadRequestId: Long, message: String): IO[Unit] =
+    cancelChromeHide *>
+      state.modify { current =>
+        val isCurrentItem =
+          current.activeId.contains(itemId) &&
+            current.playback.loadRequestId.contains(loadRequestId)
+
+        if isCurrentItem then
+          (
+            current.copy(
+              playback = current.playback.copy(active = false, loaded = false, paused = true, ended = false),
+              playbackProblem = Some(message),
+              chromeVisible = true,
+              pendingSeek = None
+            ),
+            true
+          )
+        else (current, false)
+      }.flatMap { updated =>
+        if !updated then IO.unit
+        else
+          syncPlaybackPowerState(PlaybackPowerState(playing = false, paused = true)) *>
+            (ShellBridge.playerPause *> ShellBridge.setPlayerVisible(false)).attempt.void *>
+            showNotice(Notice("Playback failed", message), Some(playbackFailureNoticeDuration))
+      }
+
   private def loadSource(item: SourceItem, loadRequestId: Long): IO[Unit] =
     logDebug(
       s"load source type=${item.sourceType} path=${item.path.getOrElse("-")} playbackUrl=${item.playbackUrl.take(180)}"
     ) *>
-      ShellBridge.preparePlayerItem(item, loadRequestId).flatMap { ready =>
-        logDebug(
-          s"player ready attached=${ready.attached} visible=${ready.visible} loaded=${ready.snapshot.loaded} active=${ready.snapshot.active} requestId=${ready.snapshot.loadRequestId.getOrElse(-1L)}"
-        ) *>
-          syncPlaybackSnapshot(ready.snapshot, includeTracks = true).flatMap(_ => syncChromeAutoHide)
+      playerPluginStatus.flatMap { case (plugins, loadErrors) =>
+        if plugins.isEmpty then
+          val message = noPlayerPluginMessage(loadErrors)
+          logDebug(s"player load aborted for ${item.name}: $message") *>
+            showPlaybackProblem(item.id, loadRequestId, message)
+        else
+          ShellBridge.preparePlayerItem(item, loadRequestId)
+            .flatMap { ready =>
+              logDebug(
+                s"player ready attached=${ready.attached} visible=${ready.visible} loaded=${ready.snapshot.loaded} active=${ready.snapshot.active} requestId=${ready.snapshot.loadRequestId.getOrElse(-1L)}"
+              ) *>
+                syncPlaybackSnapshot(ready.snapshot, includeTracks = true).flatMap(_ => syncChromeAutoHide)
+            }
+            .handleErrorWith { error =>
+              val message = playbackFailureMessage(error, loadErrors)
+              logDebug(s"player prepare failed for ${item.name}: $message") *>
+                showPlaybackProblem(item.id, loadRequestId, message)
+            }
       }
 
   private def mergeSnapshotTracks(current: PlaybackSnapshot, snapshot: PlaybackSnapshot, includeTracks: Boolean): PlaybackSnapshot =
@@ -866,7 +949,14 @@ private[metalsmediaplayer] final class MediaPlayerController(
           current.pendingSeek.filter(pending => keepPendingSeek(pending, snapshot.currentTime, now))
         val displaySnapshot = displayPlaybackSnapshot(mergedSnapshot, nextPending)
 
-        (current.copy(playback = displaySnapshot, pendingSeek = nextPending), displaySnapshot)
+        (
+          current.copy(
+            playback = displaySnapshot,
+            playbackProblem = None,
+            pendingSeek = nextPending
+          ),
+          displaySnapshot
+        )
     }.flatMap { mergedSnapshot =>
       val powerState = PlaybackPowerState(playing = mergedSnapshot.active, paused = mergedSnapshot.paused)
       syncPlaybackPowerState(powerState) *>

@@ -61,12 +61,24 @@ object ShellBridge:
   def setPlaybackState(state: PlaybackPowerState): IO[Unit] =
     promiseToIO(mediaShell.setPlaybackState(JsonSupport.toJson(state)).asInstanceOf[js.Promise[js.Any]]).void
 
+  def listPlayerPluginLoadErrors: IO[List[String]] =
+    promiseToIO(mediaShell.listPlayerPluginLoadErrors().asInstanceOf[js.Promise[String]])
+      .flatMap(decodeResponse[List[String]])
+
+  def listPlayerPlugins: IO[List[PlayerPluginDescriptor]] =
+    promiseToIO(mediaShell.listPlayerPlugins().asInstanceOf[js.Promise[String]])
+      .flatMap(decodeResponse[List[PlayerPluginDescriptor]])
+
+  def setActivePlayerPlugin(pluginId: String): IO[Unit] =
+    promiseToIO(mediaShell.setActivePlayerPlugin(pluginId).asInstanceOf[js.Promise[js.Any]]).void
+
   def setPlayerVisible(visible: Boolean): IO[Unit] =
     promiseToIO(mediaShell.setPlayerVisible(visible).asInstanceOf[js.Promise[js.Any]]).void
 
-  def preparePlayerItem(item: SourceItem, loadRequestId: Long): IO[PlayerReadyAck] =
+  def preparePlayerItem(item: SourceItem, loadRequestId: Long, pluginId: Option[String] = None): IO[PlayerReadyAck] =
     promiseToIO(
-      mediaShell.preparePlayerItem(JsonSupport.toJson(PlayerPrepareRequest(item, loadRequestId))).asInstanceOf[js.Promise[String]]
+      mediaShell.preparePlayerItem(JsonSupport.toJson(PlayerPrepareRequest(item, loadRequestId, pluginId)))
+        .asInstanceOf[js.Promise[String]]
     )
       .flatMap(decodeResponse[PlayerReadyAck])
 

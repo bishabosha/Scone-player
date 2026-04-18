@@ -1,16 +1,27 @@
 import { app } from "electron";
 import { createRequire } from "node:module";
-import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
 const appRoot = fileURLToPath(new URL("..", import.meta.url));
 
 app.setAppPath(appRoot);
-process.env.MESA_BACKEND_ROOT = app.isPackaged
-  ? join(process.resourcesPath, "backend")
-  : join(appRoot, "target", "backend");
-globalThis.__backendAddon = require("./native/build/Release/backend_player.node");
+const loaderTarget = app.isPackaged
+  ? new URL("./generated/prod/plugin-loader/main.js", import.meta.url)
+  : new URL("./generated/dev/plugin-loader/main.js", import.meta.url);
+
+const { discoverPlayerPlugins } = await import(loaderTarget.href);
+const discoveredPlugins = await discoverPlayerPlugins({
+  app,
+  appRoot,
+  importModule: (specifier) => import(specifier),
+  isPackaged: app.isPackaged,
+  process,
+  require,
+  resourcesPath: process.resourcesPath,
+});
+globalThis.__playerPlugins = discoveredPlugins.plugins;
+globalThis.__playerPluginLoadErrors = discoveredPlugins.loadErrors;
 
 const target = app.isPackaged
   ? new URL("./generated/prod/shell/main.js", import.meta.url)

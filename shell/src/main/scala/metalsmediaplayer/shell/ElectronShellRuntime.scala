@@ -18,15 +18,9 @@ final class ElectronShellRuntime(
   private[shell] val state = ElectronShellState.create()
   private[shell] val support = new ElectronShellRuntimeSupportBridge(state)
   private[shell] val playerPlugins: Vector[ElectronShellPlayerPlugins.PlayerPlugin] =
-    BackendPlayerPlugin.maybeCreate(
-      support = support,
-      nativeAddon =
-        Option(js.Dynamic.global.selectDynamic("__playerPluginAddons"))
-          .flatMap(addons =>
-            Option(addons.asInstanceOf[js.Dynamic].selectDynamic("backend")).filterNot(value => js.isUndefined(value) || value == null)
-          )
-          .map(_.asInstanceOf[NativePlayerAddon])
-    ).toVector
+    ElectronShellPlayerPlugins.discover()
+  private[shell] val playerPluginLoadErrors: Vector[String] =
+    ElectronShellPlayerPlugins.loadErrors()
 
   private[shell] val torrentClient =
     // Disable native uTP on Electron/macOS here. The installed WebTorrent build
@@ -82,6 +76,7 @@ final class ElectronShellRuntime(
   export player.{
     attachNativePlayer,
     disposeNativePlayer,
+    listPlayerPluginLoadErrors,
     listPlayerPlugins,
     nativePlayerAddSubtitle,
     nativePlayerPause,

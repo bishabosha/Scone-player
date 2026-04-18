@@ -1,283 +1,138 @@
 # Player Plugin Architecture Checklist
 
-Goal: make playback backend selection a real plugin boundary so the app can keep a clean Apache-2.0 core while a BACKEND-backed player can live as an optional add-on.
+Goal: keep the host application Apache-2.0-friendly by making playback backends optional, discovered plugins. The BACKEND implementation should live behind that boundary and be buildable on its own.
 
-## Handoff Status
+## Current Status
 
-This repo is currently mid-refactor. Another agent should assume the branch does not compile yet.
+This branch has completed the architectural split for the first backend.
 
-Already done:
+Done:
 
-- [x] Added shared plugin payload shapes in `shared/model.scala`
-- [x] Added a shell plugin SPI in `shell/ElectronShellPlayerPlugins.scala`
-- [x] Added a first-cut BACKEND plugin wrapper in `shell/BackendPlayerPlugin.scala`
-- [x] Added runtime state for attached/active player plugin ids
-- [x] Rewired `ElectronShellRuntime.scala` to build a `playerPlugins` registry instead of storing a direct BACKEND addon
-- [x] Rewired `ElectronShellRuntimeContexts.scala` and `ElectronShellRuntimeKernel.scala` away from the direct addon field
+- [x] Host/player boundary is generic rather than BACKEND-specific
+- [x] Player plugins are discovered from `player-plugins/*/plugin.json`
+- [x] Host runtime stores a discovered plugin registry and active plugin id
+- [x] Renderer/preload bridge exposes generic `player:*` operations
+- [x] BACKEND implementation moved under `player-plugins/backend`
+- [x] BACKEND plugin has its own `build.sbt`
+- [x] BACKEND plugin has its own `project/` sbt metadata
+- [x] BACKEND plugin has its own `package.json`
+- [x] BACKEND plugin owns its native bridge, node addon sources, runtime fetch scripts, and version pin
+- [x] Root build publishes the shared plugin API locally so external plugin builds can depend on it
+- [x] Root npm build invokes plugin builds generically rather than knowing about BACKEND directly
+- [x] Packaged app discovers plugins from `Contents/Resources/player-plugins` rather than bundling them inside `app.asar`
+- [x] Plugin repos can emit installable plugin zip archives under their own `dist/` directory
+- [x] Packaged app ships a plugin install README under `Contents/Resources/player-plugins`
+- [x] Root Scala compile passes through Metals MCP
+- [x] BACKEND plugin Scala compile passes through Metals MCP
+- [x] Production build completes with the split plugin build path
 
-Compile blockers right now:
+## What The Host Knows
 
-- [ ] `shell/src/main/scala/metalsmediaplayer/shell/ElectronShellPlayerRuntime.scala` was deleted and must be reintroduced as the generic plugin manager
-- [ ] `shell/src/main/scala/metalsmediaplayer/shell/BackendPlayerPlugin.scala` still needs a quick compile pass and likely needs `import scala.scalajs.js`
-- [ ] `electron/main.mjs` still eagerly assumes the old BACKEND global and has not yet been made plugin-aware
-- [ ] `ElectronShellLifecycleRuntime.scala` still needs to be rewired to the new manager API
+The host should know only this much:
 
-Immediate next actions for a pickup agent:
+- there is a `player-plugins` directory
+- packaged apps look for that directory under the app's resources folder
+- plugins are described by `plugin.json`
+- plugins expose a JS registration entrypoint
+- discovered plugins provide the generic player bridge expected by the shell runtime
 
-1. Recreate `ElectronShellPlayerRuntime.scala` as a generic manager over `PlayerPlugin`.
-2. Make `ElectronShellLifecycleRuntime.scala` call manager-backed methods instead of BACKEND-specific ones.
-3. Make `electron/main.mjs` register optional player add-ons through a neutral global such as `__playerPluginAddons`.
-4. Compile with MCP and fix fallout in shell/preload/renderer decoding.
+The host no longer has direct Scala or native-code knowledge of BACKEND internals.
 
-## Current State
-
-- The shell runtime hard-codes BACKEND as the player backend.
-- Electron bootstrap eagerly loads the BACKEND native addon:
-  - `electron/main.mjs`
-- Shell runtime stores the addon directly:
-  - `shell/src/main/scala/metalsmediaplayer/shell/ElectronShellRuntime.scala`
-- Generic IPC commands (`player:*`) route straight to BACKEND-native operations:
-  - `shell/src/main/scala/metalsmediaplayer/shell/ElectronShellLifecycleRuntime.scala`
-  - `shell/src/main/scala/metalsmediaplayer/shell/ElectronShellPlayerRuntime.scala`
-- The JS facade type is BACKEND-shaped, not plugin-shaped:
-  - `shell/src/main/scala/metalsmediaplayer/shell/ElectronShellInterop.scala`
-- Shared playback models do not identify which backend produced a snapshot:
-  - `shared/src/main/scala/metalsmediaplayer/shared/model.scala`
-- Packaging still bundles `target/backend/**/*` wholesale:
-  - `package.json`
-  - `scripts/fetch_backend.sh`
-
-## Constraints
-
-- Use MCP for Scala compilation.
-- Keep current renderer-facing playback commands working unless there is a strong reason to change them.
-- Minimize UI churn; this task is about architecture first.
-- Do not break current BACKEND playback while extracting the boundary.
-
-## Proposed Architecture
-
-### 1. Shared model changes
-
-- Add a small plugin descriptor type in `shared/model.scala`, for example:
-  - `PlayerPluginDescriptor(id, name, kind, bundled, available)`
-- Add plugin identity to playback lifecycle payloads:
-  - `PlaybackSnapshot.pluginId: Option[String]`
-  - `PlayerPrepareRequest.pluginId: Option[String]`
-  - `PlayerReadyAck.pluginId: String`
-
-Notes:
-- Keep fields additive so most existing call sites only need defaults.
-- Renderer can ignore the new fields at first.
-
-### 2. Shell plugin SPI
-
-Create a real shell-side plugin contract, likely in a new file such as:
-
-- `shell/src/main/scala/metalsmediaplayer/shell/ElectronShellPlayerPlugins.scala`
-
-Suggested pieces:
-
-- `trait PlayerPlugin`
-- `trait PlayerPluginHostContext`
-- `trait PlayerPluginInstance`
-
-Minimum plugin operations:
-
-- `descriptor`
-- `attach(window)`
-- `dispose()`
-- `setVisible(visible)`
-- `prepare(request)`
-- `play/pause/stop`
-- `seekRelative/setTime`
-- `setVolume/setMuted`
-- `selectAudio/selectSubtitle`
-- `addSubtitle`
-- `snapshot(includeTracks)`
-- optional `syncToHost()` hook
-
-Implementation note:
-- Keep torrent-prioritization and snapshot normalization in the shell manager if possible.
-- Keep backend-specific track-id parsing inside each plugin implementation.
-
-### 3. Runtime registry/selection
-
-Add a player plugin registry to the shell runtime/state.
-
-Likely touch:
-
-- `shell/src/main/scala/metalsmediaplayer/shell/ElectronShellState.scala`
-- `shell/src/main/scala/metalsmediaplayer/shell/ElectronShellRuntime.scala`
-- `shell/src/main/scala/metalsmediaplayer/shell/ElectronShellRuntimeContexts.scala`
-
-Need state for:
-
-- available plugin descriptors
-- active plugin id
-- active plugin instance
-- current player item/load request id (can stay where it is if manager owns it)
-
-Behavior:
-
-- Resolve the active plugin when preparing an item.
-- If `PlayerPrepareRequest.pluginId` is present, honor it when available.
-- Otherwise pick default backend (initially BACKEND if installed).
-- Generic player commands should fail cleanly if no plugin is available.
-
-### 4. Move BACKEND behind the plugin boundary
-
-Extract current BACKEND logic from `ElectronShellPlayerRuntime.scala` into a BACKEND plugin implementation.
-
-Likely new file:
-
-- `shell/src/main/scala/metalsmediaplayer/shell/BackendPlayerPlugin.scala`
-
-Move these BACKEND-specific concerns there:
-
-- direct `nativeAddon.*` calls
-- attach/sync/dispose behavior
-- source target preparation
-- BACKEND media options
-- BACKEND subtitle URI injection
-- `backend-audio-` / `backend-subtitle-` track id parsing
-- `subtitle-off` mapping to BACKEND `-1`
-
-Leave generic concerns outside if possible:
-
-- shell event emission
-- current torrent seek prioritization
-- main-window/fullscreen normalization
-- load request id stamping
-
-### 5. Route IPC through plugin manager
-
-After the registry exists, `ElectronShellLifecycleRuntime.scala` should stop knowing about BACKEND.
-
-Replace direct calls like:
-
-- `nativePlayerPlay`
-- `nativePlayerPause`
-- `nativePlayerSnapshot`
-
-with manager-backed calls like:
-
-- `playerPlay`
-- `playerPause`
-- `playerSnapshot`
-
-The existing IPC channel names can stay:
-
-- `player:prepare-item`
-- `player:play`
-- `player:pause`
-- `player:stop`
-- etc.
-
-Optional but useful new channels:
-
-- `player:list-plugins`
-- `player:get-active-plugin`
-- `player:set-active-plugin`
-
-These are not required for the first cut if selection only happens on prepare.
-
-### 6. Bootstrap for optional add-ons
-
-Make Electron bootstrap tolerant of the BACKEND addon being absent.
-
-Touch:
+Relevant files:
 
 - `electron/main.mjs`
-- possibly `shell/ElectronShellRuntime.scala`
-
-Target behavior:
-
-- Try to load BACKEND plugin wiring only if present.
-- Do not crash at startup if the addon is missing.
-- Expose plugin add-ons to the shell through a neutral global or registration hook rather than `__backendAddon` alone.
-
-Smallest acceptable first step:
-
-- load the native addon conditionally
-- only register the BACKEND plugin when the addon exists
-
-Better later step:
-
-- support external plugin registration via a global plugin host/bootstrap list
-
-## Suggested File Order
-
-1. `shared/src/main/scala/metalsmediaplayer/shared/model.scala`
-2. new shell plugin SPI file
-3. `shell/src/main/scala/metalsmediaplayer/shell/ElectronShellState.scala`
-4. `shell/src/main/scala/metalsmediaplayer/shell/ElectronShellRuntime.scala`
-5. `shell/src/main/scala/metalsmediaplayer/shell/ElectronShellRuntimeContexts.scala`
-6. new `BackendPlayerPlugin.scala`
-7. trim/rework `ElectronShellPlayerRuntime.scala`
-8. `shell/src/main/scala/metalsmediaplayer/shell/ElectronShellLifecycleRuntime.scala`
-9. `shell/src/main/scala/metalsmediaplayer/shell/ElectronShellInterop.scala`
-10. `preload/src/main/scala/metalsmediaplayer/preload/PreloadMain.scala`
-11. `src/main/scala/metalsmediaplayer/Bridge.scala`
-12. `electron/main.mjs`
-
-## Exact WIP Edits Present In The Branch
-
-These are already partially applied and should be preserved unless the implementation direction changes.
-
-- `shared/src/main/scala/metalsmediaplayer/shared/model.scala`
-  - Added `PlayerPluginDescriptor`
-  - Added `PlaybackSnapshot.pluginId: Option[String]`
-  - Added `PlayerPrepareRequest.pluginId: Option[String]`
-  - Added `PlayerReadyAck.pluginId: String`
 - `shell/src/main/scala/metalsmediaplayer/shell/ElectronShellPlayerPlugins.scala`
-  - New `PlayerPlugin` trait with descriptor, lifecycle, transport controls, subtitle selection, and snapshot methods
-- `shell/src/main/scala/metalsmediaplayer/shell/BackendPlayerPlugin.scala`
-  - New BACKEND-backed implementation that wraps the old native addon behavior
-- `shell/src/main/scala/metalsmediaplayer/shell/ElectronShellState.scala`
-  - Added `attachedPlayerPluginId` and `activePlayerPluginId`
-- `shell/src/main/scala/metalsmediaplayer/shell/ElectronShellRuntimeContexts.scala`
-  - Contexts now expose plugin ids and `availablePlayerPlugins`
-- `shell/src/main/scala/metalsmediaplayer/shell/ElectronShellRuntime.scala`
-  - Runtime now constructs `playerPlugins`
-- `shell/src/main/scala/metalsmediaplayer/shell/ElectronShellRuntimeKernel.scala`
-  - Removed direct `nativeAddon` constructor dependency
-- `shell/src/main/scala/metalsmediaplayer/shell/ElectronShellRuntimeSupportBridge.scala`
-  - Bridge now extends BACKEND plugin support instead of exporting all old playback helpers
+- `shell/src/main/scala/metalsmediaplayer/shell/ElectronShellPlayerRuntime.scala`
+- `shell/src/main/scala/metalsmediaplayer/shell/ElectronShellLifecycleRuntime.scala`
 
-## Definition Of Done For This Slice
+## What The BACKEND Plugin Owns
 
-- [ ] A clean checkout without the BACKEND addon still starts
-- [ ] A checkout with the BACKEND addon still plays media through the same renderer-facing commands
-- [ ] The runtime chooses a plugin via prepare request or active/default selection
-- [ ] Snapshots and ready acks include plugin identity
-- [ ] The core app no longer requires direct BACKEND knowledge outside the BACKEND plugin implementation and bootstrap registration
+Everything backend-specific now lives under `player-plugins/backend`:
 
-## Validation Checklist
+- `player-plugins/backend/plugin.json`
+- `player-plugins/backend/build.sbt`
+- `player-plugins/backend/project/*`
+- `player-plugins/backend/package.json`
+- `player-plugins/backend/src/main/scala/.../BackendPlayerPluginMain.scala`
+- `player-plugins/backend/native/*`
+- `player-plugins/backend/native-bridge/*`
+- `player-plugins/backend/scripts/*`
+- `player-plugins/backend/backend-version.txt`
 
-- [ ] Scala shared/shell/preload modules compile through MCP
-- [ ] Renderer still launches
-- [ ] Existing `player:*` commands still work with BACKEND installed
-- [ ] App startup does not crash if BACKEND addon is absent
-- [ ] Preparing playback reports the chosen plugin id in the ack/snapshot
-- [ ] Snapshot polling still works
-- [ ] Fullscreen transitions still sync to playback snapshot
-- [ ] Torrent seek prioritization still runs before backend seek calls
+## Build Flow
 
-## Known Risks
+### Clean checkout
 
-- `ElectronShellLifecycleRuntime.Context` and `ElectronShellRuntime` exports are currently very flat; introducing a manager can create a lot of rename churn.
-- `PlaybackSnapshot` changes will ripple into renderer code and JSON decoding.
-- The current `NativePlayerAddon` type is BACKEND-shaped; renaming it too early may create more churn than value.
-- Packaging still assumes the native addon exists. Making startup optional is easier than making packaging fully pluginized in the same pass.
+1. `npm install`
+2. `npm run build`
 
-## Good First Shipping Point
+What happens during `npm run build`:
 
-A good first landing is:
+1. Root publishes `metals-media-player-plugin-api` to local Ivy
+2. Each plugin package under `player-plugins/*` runs its own `prepare:prod`
+3. BACKEND stages its runtime under `player-plugins/backend/runtime`
+4. BACKEND builds its node addon from its own sbt/npm build
+5. Root builds shell/preload/renderer
+6. Vite produces the renderer assets
+7. Installable plugin archives are written by each plugin repo into its own `dist/` directory
 
-- plugin SPI exists
-- BACKEND is one plugin implementation
-- runtime commands talk to an active plugin
-- startup tolerates no BACKEND plugin
-- no UI for choosing plugins yet
+For packaged apps, the plugin folder is not bundled into `app.asar`. Users install plugins by placing them under the app resources directory, for example on macOS:
 
-That is enough to unblock a second repo that provides a BACKEND plugin or a different backend.
+- `Metals Media Player.app/Contents/Resources/player-plugins/backend`
+
+The packaged app includes `Contents/Resources/player-plugins/README.txt` with the expected folder layout.
+
+### Dev
+
+1. `npm install`
+2. `npm run dev`
+
+This runs:
+
+- plugin API local publish
+- per-plugin dev build/watch
+- host Scala.js watch
+- Vite
+- Electron
+
+## Verified On This Branch
+
+- `import_build` succeeded for the root worktree
+- `compile_full` succeeded for the root worktree
+- `import_build` succeeded for `player-plugins/backend`
+- `compile_full` succeeded for `player-plugins/backend`
+- `npm run plugins:prepare-dev` succeeded
+- `npm run build` succeeded
+
+## Remaining Work
+
+These are the next sensible tasks, in order.
+
+1. Run the packaged app and verify externally installed plugin loading from the app resources directory on a clean machine.
+- Check startup, playback, snapshot polling, fullscreen sync, subtitle selection, and torrent seek prioritization.
+
+2. Verify the host still behaves correctly with no installed player plugins.
+- Startup should succeed.
+- Player commands should fail cleanly.
+- UI should not assume a backend exists.
+
+3. Decide how far the plugin API publication should go.
+- Current state uses `publishLocal` to make the shared plugin API available to external sbt builds.
+- If third-party plugin development is a real target, publish the API artifact somewhere more explicit than local Ivy.
+
+4. Improve plugin developer ergonomics if needed.
+- Consider a template or helper for creating new player plugins.
+- Consider validating `plugin.json` and entrypoint shape at discovery time.
+
+5. If the goal becomes “move BACKEND to a separate repo,” finish the last repo-bound assumptions.
+- Right now the plugin declares its own npm dependency on `node-gyp`, and npm workspaces make it available from the root install.
+- That is good enough for a mono-repo split.
+- A fully separate repo would want its own lockfile and standalone install/test docs.
+
+## Important Constraints For A Pickup Agent
+
+- Use Metals MCP for Scala compilation and tests.
+- Do not reintroduce host-side BACKEND knowledge.
+- Preserve the generic `player:*` IPC surface unless there is a strong reason to change it.
+- Keep backend-specific filesystem paths inside the plugin implementation, not in host Scala code.
+- Minimize new `.mjs` surface area unless discovery/bootstrap truly requires it.

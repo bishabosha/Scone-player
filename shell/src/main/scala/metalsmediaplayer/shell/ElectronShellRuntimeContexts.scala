@@ -174,6 +174,7 @@ private[shell] object ElectronShellRuntimeContexts:
     val support: ElectronShellPlayerRuntime.Support = runtime.support
     val sessions: Ref[IO, Map[String, TorrentSession]] = state.sessions
     val availablePlayerPlugins: Vector[ElectronShellPlayerPlugins.PlayerPlugin] = runtime.playerPlugins
+    val availablePlayerPluginLoadErrors: Vector[String] = runtime.playerPluginLoadErrors
 
   private[shell] final class LifecycleContext(runtime: ElectronShellRuntime)
       extends RuntimeContext(runtime),
@@ -194,6 +195,7 @@ private[shell] object ElectronShellRuntimeContexts:
     export runtime.player.{
       attachNativePlayer,
       disposeNativePlayer,
+      listPlayerPluginLoadErrors,
       listPlayerPlugins,
       nativePlayerAddSubtitle,
       nativePlayerPause,

@@ -24,6 +24,10 @@ object PreloadMain:
     copyText = js.Any.fromFunction1((text: String) => ElectronModule.ipcRenderer.invoke("app:copy-text", text)),
     setPlaybackState = js.Any.fromFunction1((payloadJson: String) =>
       ElectronModule.ipcRenderer.invoke("playback:set-state", payloadJson)),
+    listPlayerPluginLoadErrors = js.Any.fromFunction0(() => ElectronModule.ipcRenderer.invoke("player:list-plugin-load-errors")),
+    listPlayerPlugins = js.Any.fromFunction0(() => ElectronModule.ipcRenderer.invoke("player:list-plugins")),
+    setActivePlayerPlugin = js.Any.fromFunction1((pluginId: String) =>
+      ElectronModule.ipcRenderer.invoke("player:set-active-plugin", pluginId)),
     setPlayerVisible = js.Any.fromFunction1((visible: Boolean) =>
       ElectronModule.ipcRenderer.invoke("player:set-visible", visible)),
     preparePlayerItem = js.Any.fromFunction1((itemJson: String) =>

@@ -313,12 +313,15 @@ private[metalsmediaplayer] object MediaPlayerViews:
         cls <-- state.map { current =>
           List(
             "player-loading",
-            if current.screen == Screen.Player && current.activeId.nonEmpty && !current.playback.loaded then "visible" else "hidden"
+            if current.screen == Screen.Player && current.activeId.nonEmpty &&
+                (!current.playback.loaded || current.playbackProblem.nonEmpty)
+            then "visible"
+            else "hidden"
           )
         },
         div(
           cls := "player-loading-label",
-          "Loading media..."
+          children <-- state.map(current => List(span(current.playbackProblem.getOrElse("Loading media..."))))
         )
       ),
       div(

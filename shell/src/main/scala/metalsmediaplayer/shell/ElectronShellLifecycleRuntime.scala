@@ -48,6 +48,9 @@ object ElectronShellLifecycleRuntime:
     def destroyTorrentSession(sessionId: String): IO[Unit]
     def appendDebugLog(value: String): IO[Unit]
     def copyText(value: String): IO[Unit]
+    def listPlayerPluginLoadErrors: IO[List[String]]
+    def listPlayerPlugins: IO[List[PlayerPluginDescriptor]]
+    def setActivePlayerPlugin(pluginId: String): IO[Unit]
     def setNativePlayerVisible(visible: Boolean): IO[Unit]
     def pushPlaybackSnapshot(includeTracks: Boolean): IO[Unit]
     def prepareNativeItem(raw: String): IO[PlayerReadyAck]
@@ -328,6 +331,9 @@ object ElectronShellLifecycleRuntime:
       handle1[String]("playback:set-state")(raw =>
         decodePlaybackPowerState(raw).flatMap(updatePowerSaveBlocker).as("true")
       )
+      handle0("player:list-plugin-load-errors")(listPlayerPluginLoadErrors.map(errors => JsonSupport.toJson(errors.toVector)))
+      handle0("player:list-plugins")(listPlayerPlugins.map(plugins => JsonSupport.toJson(plugins.toVector)))
+      handle1[String]("player:set-active-plugin")(pluginId => setActivePlayerPlugin(pluginId).as("true"))
       handle1[Boolean]("player:set-visible")(visible =>
         if visible then setNativePlayerVisible(true) *> pushPlaybackSnapshot(includeTracks = true).as("true")
         else setNativePlayerVisible(false).as("true")

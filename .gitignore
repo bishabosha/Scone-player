@@ -3,11 +3,18 @@ node_modules/
 .bloop/
 project/metals.sbt
 project/**/metals.sbt
+project/.sbtboot/
+project/.sbtglobal/
+**/.sbtboot/
+**/.sbtglobal/
 target/
 build/
 electron/native/build/
 electron/native/build-support/
 electron/generated/
+player-plugins/*/generated/
+player-plugins/*/native/build-support/
+player-plugins/*/runtime/
 dist/
 public/icon.png
 public/icon.icns
@@ -15,3 +22,4 @@ public/icon.iconset/
 .bsp/
 .metals/
 vendor/backend/
+.DS_Store

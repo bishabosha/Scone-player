@@ -5,18 +5,18 @@
   "type": "module",
   "description": "Desktop media player built with Electron, Scala.js, Cats Effect, Calico, and Vite.",
   "main": "electron/main.mjs",
+  "config": {
+    "pluginApiVersion": "0.1.0-SNAPSHOT"
+  },
   "scripts": {
     "icon:generate": "swift -module-cache-path /tmp/swift-module-cache ./scripts/generate_app_icon.swift",
-    "backend:fetch": "./scripts/fetch_backend.sh",
-    "backend:stage-local": "./scripts/vendor_backend.sh",
-    "backend:vendor": "npm run backend:stage-local",
-    "native:build": "PYTHON=/usr/bin/python3 sbt --client root/buildNativeAddon",
-    "dev:prepare": "PYTHON=/usr/bin/python3 sbt --client root/prepareDev",
-    "dev:scalajs": "sbt --client ~fastLinkAll",
-    "dev:vite": "vite",
-    "dev:electron": "wait-on tcp:127.0.0.1:5173 file:electron/generated/dev/shell/main.js file:electron/generated/dev/preload/main.js file:electron/native/build/Release/backend_player.node file:target/scala-3.8.2/metals-media-player-fastopt/main.js && electron electron/main.mjs",
-    "dev": "npm run dev:prepare && concurrently -k -n sbt,vite,electron -c blue,green,yellow \"npm:dev:scalajs\" \"npm:dev:vite\" \"npm:dev:electron\"",
-    "build": "PYTHON=/usr/bin/python3 sbt --client root/prepareProd && vite build",
+    "plugin-api:publish-local": "PYTHON=/usr/bin/python3 sbt --batch root/publishPluginApiLocal",
+    "app:prepare": "PYTHON=/usr/bin/python3 sbt --batch root/prepareDev",
+    "app:watch": "PYTHON=/usr/bin/python3 sbt \"~root/fastLinkAll\"",
+    "dev:vite": "npm exec vite",
+    "dev:electron": "wait-on tcp:127.0.0.1:5173 && ./scripts/wait-for-dev-assets.sh && electron electron/main.mjs",
+    "dev": "npm run app:prepare && concurrently -k -n sbt,vite,electron -c blue,green,yellow \"npm:app:watch\" \"npm:dev:vite\" \"npm:dev:electron\"",
+    "build": "PYTHON=/usr/bin/python3 sbt --batch root/prepareProd && npm exec vite build",
     "package:mac": "npm run icon:generate && npm run build && PYTHON=/usr/bin/python3 electron-builder --mac dir --arm64",
     "start": "npm run dev",
     "dist": "npm run icon:generate && npm run build && PYTHON=/usr/bin/python3 electron-builder"
@@ -39,26 +39,20 @@
     "appId": "dev.scone.metals-media-player",
     "productName": "Metals Media Player",
     "icon": "icon.png",
-    "asarUnpack": [
-      "electron/native/build/Release/*.node"
-    ],
     "directories": {
       "buildResources": "public"
     },
     "extraResources": [
       {
-        "from": "target/backend",
-        "to": "backend",
-        "filter": [
-          "**/*"
-        ]
+        "from": "packaging-resources/player-plugins",
+        "to": "player-plugins"
       }
     ],
     "files": [
       "dist/**/*",
-      "electron/main.mjs",
+      "!dist/player-plugins/**/*",
+      "electron/**/*.mjs",
       "electron/generated/**/*",
-      "electron/native/build/Release/backend_player.node",
       "package.json",
       "!node_modules/ffprobe-static/bin/darwin/x64/**/*",
       "!node_modules/ffprobe-static/bin/linux/**/*",
