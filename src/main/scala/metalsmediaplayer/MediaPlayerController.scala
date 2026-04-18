@@ -26,6 +26,7 @@ private[metalsmediaplayer] final class MediaPlayerController(
   private val interactionThrottleMillis = 120L
   private val transientNoticeDuration = 3.seconds
   private val chromeAutoHideDelayMillis = 2600L
+  private val chromeAutoHideWatchdogInterval = 250.millis
   private val playbackPollWhilePlaying = 200.millis
   private val playbackPollWhileLoaded = 350.millis
   private val playbackPollWhileIdle = 1.second
@@ -114,20 +115,13 @@ private[metalsmediaplayer] final class MediaPlayerController(
 
   private def syncChromeAutoHide: IO[Unit] =
     nowMillis.flatMap { now =>
-      state.get.flatMap { current =>
+      state.update { current =>
         if !chromeAutoHideEligible(current) then
-          cancelChromeHide *>
-            (if current.chromeVisible || current.screen == Screen.Home then IO.unit
-             else state.update(_.copy(chromeVisible = true)))
-        else
-          val delayMillis = (current.lastInteractionAt + chromeAutoHideDelayMillis - now).max(0L)
-          cancelChromeHide *>
-            (IO.sleep(delayMillis.millis) *>
-              state.update { latest =>
-                if chromeAutoHideEligible(latest) && System.currentTimeMillis() - latest.lastInteractionAt >= chromeAutoHideDelayMillis then
-                  latest.copy(chromeVisible = false)
-                else latest
-              }).handleErrorWith(reportAsyncError("chrome hide", _)).start.flatMap(fiber => chromeHideRef.set(Some(fiber)))
+          if current.chromeVisible || current.screen == Screen.Home then current
+          else current.copy(chromeVisible = true)
+        else if current.chromeVisible && now - current.lastInteractionAt >= chromeAutoHideDelayMillis then
+          current.copy(chromeVisible = false)
+        else current
       }
     }
 
@@ -171,6 +165,17 @@ private[metalsmediaplayer] final class MediaPlayerController(
       playbackSnapshotPollStep
         .foreverM
         .handleErrorWith(reportAsyncError("renderer playback poller", _))
+        .start
+    }(_.cancel).void
+
+  private def chromeAutoHideWatchdogStep: IO[Unit] =
+    syncChromeAutoHide *> IO.sleep(chromeAutoHideWatchdogInterval)
+
+  private def chromeAutoHideWatchdog: Resource[IO, Unit] =
+    Resource.make {
+      chromeAutoHideWatchdogStep
+        .foreverM
+        .handleErrorWith(reportAsyncError("chrome auto-hide watchdog", _))
         .start
     }(_.cancel).void
 
@@ -237,6 +242,7 @@ private[metalsmediaplayer] final class MediaPlayerController(
       _ <- playbackAnimation
       _ <- Resource.eval(ShellBridge.rendererReady)
       _ <- playbackSnapshotPolling
+      _ <- chromeAutoHideWatchdog
       _ <- Resource.eval(ShellBridge.setPlayerVisible(false))
       _ <- Resource.eval(ShellBridge.debugUiEnabled.flatMap(enabled => state.update(_.copy(debugUiEnabled = enabled))))
       _ <- Resource.eval(ShellBridge.debugLogPath.flatMap(path => logDebug(s"debug log file: $path")))
@@ -356,22 +362,45 @@ private[metalsmediaplayer] final class MediaPlayerController(
   private def windowLifecycle: Resource[IO, Unit] =
     Resource.make {
       IO {
-        val pointerListener: js.Function1[dom.Event, Unit] = _ =>
-          fireAndReport("window pointer activity")(notePointerActivity)
+        var lastPointerPosition: Option[(Double, Double)] = None
+
+        val pointerMoveListener: js.Function1[dom.Event, Unit] = event => {
+          val dynamic = event.asInstanceOf[js.Dynamic]
+          val clientX = dynamic.selectDynamic("clientX").asInstanceOf[js.UndefOr[Double]].toOption
+          val clientY = dynamic.selectDynamic("clientY").asInstanceOf[js.UndefOr[Double]].toOption
+          val shouldCount =
+            (clientX, clientY) match
+              case (Some(x), Some(y)) =>
+                val moved = lastPointerPosition.forall { case (lastX, lastY) => lastX != x || lastY != y }
+                lastPointerPosition = Some((x, y))
+                moved
+              case _ => false
+
+          if shouldCount then
+            fireAndReport("window pointer move")(notePointerActivity)
+        }
+
+        val pointerDownListener: js.Function1[dom.Event, Unit] = event => {
+          val dynamic = event.asInstanceOf[js.Dynamic]
+          val clientX = dynamic.selectDynamic("clientX").asInstanceOf[js.UndefOr[Double]].toOption
+          val clientY = dynamic.selectDynamic("clientY").asInstanceOf[js.UndefOr[Double]].toOption
+          lastPointerPosition = clientX.zip(clientY)
+          fireAndReport("window pointer down")(notePointerActivity)
+        }
         val focusListener: js.Function1[dom.Event, Unit] = _ =>
           fireAndReport("window focus refresh")(refreshPlayerWindowState)
         val visibilityListener: js.Function1[dom.Event, Unit] = _ =>
           if documentHidden then fireAndReport("window hide")(cancelChromeHide)
           else fireAndReport("window visibility refresh")(refreshPlayerWindowState)
 
-        dom.window.addEventListener("mousemove", pointerListener, true)
-        dom.window.addEventListener("mousedown", pointerListener, true)
+        dom.window.addEventListener("pointermove", pointerMoveListener, true)
+        dom.window.addEventListener("pointerdown", pointerDownListener, true)
         dom.window.addEventListener("focus", focusListener, true)
         dom.document.addEventListener("visibilitychange", visibilityListener, true)
 
         () =>
-          dom.window.removeEventListener("mousemove", pointerListener, true)
-          dom.window.removeEventListener("mousedown", pointerListener, true)
+          dom.window.removeEventListener("pointermove", pointerMoveListener, true)
+          dom.window.removeEventListener("pointerdown", pointerDownListener, true)
           dom.window.removeEventListener("focus", focusListener, true)
           dom.document.removeEventListener("visibilitychange", visibilityListener, true)
       }

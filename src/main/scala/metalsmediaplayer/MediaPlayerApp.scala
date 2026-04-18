@@ -77,8 +77,6 @@ object MediaPlayerApp extends IOWebApp:
             if current.screen == Screen.Player && !current.chromeVisible then "cursor-hidden" else ""
           ).filter(_.nonEmpty)
         },
-        onMouseMove --> (_.evalMap(_ => controller.notePointerActivity).drain),
-        onMouseDown --> (_.evalMap(_ => controller.notePointerActivity).drain),
         titleBar(state, controller),
         homeView(state, playlistState, activeIdState, controller),
         playerView(state, menuState, controller),

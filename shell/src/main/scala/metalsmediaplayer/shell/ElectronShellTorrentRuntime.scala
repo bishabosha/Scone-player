@@ -6,6 +6,7 @@ import metalsmediaplayer.shared.*
 
 import scala.scalajs.js
 import scala.scalajs.js.JSConverters.*
+import scala.scalajs.js.timers.setTimeout
 
 object ElectronShellTorrentRuntime:
   trait Support:
@@ -72,8 +73,17 @@ object ElectronShellTorrentRuntime:
 
     import support.*
 
-    def openTorrent(input: String): IO[ResolveResponse] =
-      IO.async_[ResolveResponse] { callback =>
+    private def dispatchTorrentLaunchResponse(response: ResolveResponse): IO[Unit] =
+      sendRendererEvent(
+        ShellEventEnvelope(
+          `type` = "launch-items",
+          items = Some(response.items),
+          errors = Some(response.errors)
+        )
+      )
+
+    private def registerTorrentSession(input: String): IO[Unit] =
+      IO {
         val sessionId = RandomUUID()
         val torrent = torrentClient.add(input)
         val session = TorrentSession(
@@ -92,74 +102,109 @@ object ElectronShellTorrentRuntime:
           statusRefreshWorkerScheduled = false
         )
 
-        enqueueCallback(sessions.update(_ + (sessionId -> session)) *> emitTorrentStatus(session))
-
-        torrent.on(
-          "infoHash",
-          js.Any
-            .fromFunction0(() => enqueueTorrentStatusRefresh(session, "opening", "Info hash resolved."))
-            .asInstanceOf[js.Function0[Unit]]
-        )
-        torrent.on(
-          "metadata",
-          js.Any
-            .fromFunction0(() => enqueueTorrentStatusRefresh(session, "metadata", "Torrent metadata acquired."))
-            .asInstanceOf[js.Function0[Unit]]
-        )
-        torrent.on(
-          "download",
-          js.Any
-            .fromFunction1((_: js.Any) =>
-              enqueueTorrentStatusRefresh(session, "downloading", "Downloading and streaming.", minimumEmitGapMillis = 600L)
+        (session, torrent)
+      }.flatMap { case (session, torrent) =>
+        sessions.update(_ + (session.sessionId -> session)) *>
+          emitTorrentStatus(session) *>
+          IO {
+            torrent.on(
+              "infoHash",
+              js.Any
+                .fromFunction0(() => enqueueTorrentStatusRefresh(session, "opening", "Info hash resolved."))
+                .asInstanceOf[js.Function0[Unit]]
             )
-            .asInstanceOf[js.Function1[js.Any, Unit]]
-        )
-        torrent.on(
-          "upload",
-          js.Any
-            .fromFunction1((_: js.Any) =>
-              enqueueTorrentStatusRefresh(session, "downloading", "Downloading and streaming.", minimumEmitGapMillis = 600L)
+            torrent.on(
+              "metadata",
+              js.Any
+                .fromFunction0(() => enqueueTorrentStatusRefresh(session, "metadata", "Torrent metadata acquired."))
+                .asInstanceOf[js.Function0[Unit]]
             )
-            .asInstanceOf[js.Function1[js.Any, Unit]]
-        )
-        torrent.on(
-          "done",
-          js.Any
-            .fromFunction0(() => enqueueTorrentStatusRefresh(session, "complete", "Torrent finished downloading."))
-            .asInstanceOf[js.Function0[Unit]]
-        )
-        torrent.on(
-          "warning",
-          js.Any
-            .fromFunction1((warning: js.Dynamic) =>
-              enqueueTorrentStatusRefresh(session, "warning", warning.message.toString)
+            torrent.on(
+              "download",
+              js.Any
+                .fromFunction1((_: js.Any) =>
+                  enqueueTorrentStatusRefresh(session, "downloading", "Downloading and streaming.", minimumEmitGapMillis = 600L)
+                )
+                .asInstanceOf[js.Function1[js.Any, Unit]]
             )
-            .asInstanceOf[js.Function1[js.Dynamic, Unit]]
-        )
-        torrent.on(
-          "error",
-          js.Any
-            .fromFunction1((error: js.Dynamic) =>
-              val message = optString(error, "message").getOrElse("Torrent failed to open.")
-              enqueueTorrentStatusRefresh(session, "error", message)
-              callback(Right(ResolveResponse(Nil, List(message))))
+            torrent.on(
+              "upload",
+              js.Any
+                .fromFunction1((_: js.Any) =>
+                  enqueueTorrentStatusRefresh(session, "downloading", "Downloading and streaming.", minimumEmitGapMillis = 600L)
+                )
+                .asInstanceOf[js.Function1[js.Any, Unit]]
             )
-            .asInstanceOf[js.Function1[js.Dynamic, Unit]]
-        )
-        torrent.on(
-          "ready",
-          js.Any
-            .fromFunction0(() =>
-              enqueueCallback(
-                buildTorrentItems(session).attempt.flatMap {
-                  case Left(error) => IO(callback(Right(ResolveResponse(Nil, List(error.getMessage)))))
-                  case Right(response) => IO(callback(Right(response)))
-                }
-              )
+            torrent.on(
+              "done",
+              js.Any
+                .fromFunction0(() => enqueueTorrentStatusRefresh(session, "complete", "Torrent finished downloading."))
+                .asInstanceOf[js.Function0[Unit]]
             )
-            .asInstanceOf[js.Function0[Unit]]
-        )
+            torrent.on(
+              "warning",
+              js.Any
+                .fromFunction1((warning: js.Dynamic) =>
+                  enqueueTorrentStatusRefresh(session, "warning", warning.message.toString)
+                )
+                .asInstanceOf[js.Function1[js.Dynamic, Unit]]
+            )
+            torrent.on(
+              "error",
+              js.Any
+                .fromFunction1((error: js.Dynamic) =>
+                  val message = optString(error, "message").getOrElse("Torrent failed to open.")
+                  enqueueCallback(
+                    refreshTorrentStatus(session, "error", message) *>
+                      dispatchTorrentLaunchResponse(ResolveResponse(Nil, List(message)))
+                  )
+                )
+                .asInstanceOf[js.Function1[js.Dynamic, Unit]]
+            )
+            torrent.on(
+              "ready",
+              js.Any
+                .fromFunction0(() =>
+                  enqueueCallback(
+                    buildTorrentItems(session).attempt.flatMap {
+                      case Left(error) =>
+                        dispatchTorrentLaunchResponse(
+                          ResolveResponse(Nil, List(Option(error.getMessage).filter(_.nonEmpty).getOrElse("Torrent failed to open.")))
+                        )
+                      case Right(response) =>
+                        dispatchTorrentLaunchResponse(response)
+                    }
+                  )
+                )
+                .asInstanceOf[js.Function0[Unit]]
+            )
+          }
       }
+
+    def openTorrent(input: String): IO[ResolveResponse] =
+      sendRendererEvent(
+        ShellEventEnvelope(
+          `type` = "notice",
+          name = Some("Opening Torrent"),
+          message = Some("Preparing torrent metadata in the background.")
+        )
+      ) *>
+        IO {
+          setTimeout(0) {
+            enqueueCallback(
+              IO.cede *>
+                registerTorrentSession(input).handleErrorWith { error =>
+                  dispatchTorrentLaunchResponse(
+                    ResolveResponse(
+                      Nil,
+                      List(Option(error.getMessage).filter(_.nonEmpty).getOrElse("Torrent failed to open."))
+                    )
+                  )
+                }
+            )
+          }
+          ResolveResponse(Nil, Nil)
+        }
 
     def buildTorrentItems(session: TorrentSession): IO[ResolveResponse] =
       createTorrentServer(session).flatMap { baseUrl =>

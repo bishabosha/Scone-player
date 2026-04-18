@@ -141,6 +141,7 @@ object ElectronShellSourceRuntime:
           next <- resolveSingle(input).handleError(error =>
             ResolveResponse(Nil, List(nonBlank(error.getMessage).getOrElse(s"Couldn't open $input")))
           )
+          _ <- IO.cede
         yield ResolveResponse(acc.items ++ next.items, acc.errors ++ next.errors)
       }
 
