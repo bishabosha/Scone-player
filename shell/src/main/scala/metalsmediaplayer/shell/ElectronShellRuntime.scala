@@ -15,14 +15,23 @@ final class ElectronShellRuntime(
   private[shell] val dialog = ElectronModule.dialog
   private[shell] val menu = ElectronModule.Menu
   private[shell] val powerSaveBlocker = ElectronModule.powerSaveBlocker
-  private[shell] val nativeAddon = js.Dynamic.global.selectDynamic("__backendAddon").asInstanceOf[NativePlayerAddon]
   private[shell] val state = ElectronShellState.create()
+  private[shell] val support = new ElectronShellRuntimeSupportBridge(state)
+  private[shell] val playerPlugins: Vector[ElectronShellPlayerPlugins.PlayerPlugin] =
+    BackendPlayerPlugin.maybeCreate(
+      support = support,
+      nativeAddon =
+        Option(js.Dynamic.global.selectDynamic("__playerPluginAddons"))
+          .flatMap(addons =>
+            Option(addons.asInstanceOf[js.Dynamic].selectDynamic("backend")).filterNot(value => js.isUndefined(value) || value == null)
+          )
+          .map(_.asInstanceOf[NativePlayerAddon])
+    ).toVector
 
   private[shell] val torrentClient =
     // Disable native uTP on Electron/macOS here. The installed WebTorrent build
     // loads `utp-native` by default, and that's the addon implicated in recent crashes.
     new WebTorrent(js.Dynamic.literal(dht = true, tracker = true, utp = false, maxConns = 55))
-  private[shell] val support = new ElectronShellRuntimeSupportBridge(state)
   private[shell] val kernel =
     new ElectronShellRuntimeKernel(
       dispatcher = dispatcher,
@@ -33,8 +42,7 @@ final class ElectronShellRuntime(
       ipcMain = ipcMain,
       dialog = dialog,
       menu = menu,
-      powerSaveBlocker = powerSaveBlocker,
-      nativeAddon = nativeAddon
+      powerSaveBlocker = powerSaveBlocker
     )
   private[shell] lazy val torrent = new ElectronShellRuntimeContexts.TorrentContext(this)
   private[shell] lazy val media = new ElectronShellRuntimeContexts.MediaContext(this)
@@ -74,6 +82,7 @@ final class ElectronShellRuntime(
   export player.{
     attachNativePlayer,
     disposeNativePlayer,
+    listPlayerPlugins,
     nativePlayerAddSubtitle,
     nativePlayerPause,
     nativePlayerPlay,
@@ -90,6 +99,7 @@ final class ElectronShellRuntime(
     prioritizeCurrentTorrentRelativeSeek,
     prioritizeCurrentTorrentSeek,
     pushPlaybackSnapshot,
+    setActivePlayerPlugin,
     setNativePlayerVisible,
     toggleWindowFullscreen
   }

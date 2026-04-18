@@ -18,8 +18,10 @@ final class ElectronShellState private (
   var compatibilitySessions: Map[String, CompatibilitySession] = Map.empty
   var compatibilitySourceIndex: Map[String, String] = Map.empty
   var attachedWindow: Option[js.Dynamic] = None
+  var attachedPlayerPluginId: Option[String] = None
   var attachedListeners: List[() => Unit] = Nil
   var quitRequested: Boolean = false
+  var activePlayerPluginId: Option[String] = None
   var currentPlayerItem: Option[SourceItem] = None
   var currentPlayerLoadRequestId: Option[Long] = None
 

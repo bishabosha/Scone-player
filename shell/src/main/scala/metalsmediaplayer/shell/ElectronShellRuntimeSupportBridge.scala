@@ -7,10 +7,11 @@ private[shell] final class ElectronShellRuntimeSupportBridge(state: ElectronShel
     extends ElectronShellTorrentRuntime.Support,
       ElectronShellMediaRuntime.Support,
       ElectronShellPlayerRuntime.Support,
+      BackendPlayerPlugin.Support,
       ElectronShellSourceRuntime.Support,
       ElectronShellLifecycleRuntime.Support:
   export ElectronShellSupport.*
-  export ElectronShellPlaybackSupport.*
+  export ElectronShellPlaybackSupport.{emptyPlaybackSnapshot}
   export ElectronShellTorrentSupport.{
     clampTorrentTargetSeconds,
     clearTorrentRangeCache,

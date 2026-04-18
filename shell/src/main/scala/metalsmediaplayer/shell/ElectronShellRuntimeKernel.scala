@@ -17,8 +17,7 @@ private[shell] final class ElectronShellRuntimeKernel(
     val ipcMain: js.Dynamic,
     val dialog: js.Dynamic,
     val menu: js.Dynamic,
-    val powerSaveBlocker: js.Dynamic,
-    val nativeAddon: NativePlayerAddon
+    val powerSaveBlocker: js.Dynamic
 ):
   import support.*
 

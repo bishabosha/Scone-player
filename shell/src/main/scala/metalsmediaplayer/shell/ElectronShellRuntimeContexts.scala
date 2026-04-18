@@ -79,11 +79,23 @@ private[shell] object ElectronShellRuntimeContexts:
     final def setAttachedWindow(value: Option[js.Dynamic]): Unit =
       state.attachedWindow = value
 
+    final def attachedPlayerPluginId: Option[String] =
+      state.attachedPlayerPluginId
+
+    final def setAttachedPlayerPluginId(value: Option[String]): Unit =
+      state.attachedPlayerPluginId = value
+
     final def attachedListeners: List[() => Unit] =
       state.attachedListeners
 
     final def setAttachedListeners(value: List[() => Unit]): Unit =
       state.attachedListeners = value
+
+    final def activePlayerPluginId: Option[String] =
+      state.activePlayerPluginId
+
+    final def setActivePlayerPluginId(value: Option[String]): Unit =
+      state.activePlayerPluginId = value
 
     final def currentPlayerItem: Option[SourceItem] =
       state.currentPlayerItem
@@ -160,8 +172,8 @@ private[shell] object ElectronShellRuntimeContexts:
         UsesKernelCallbacks,
         UsesKernelLogging:
     val support: ElectronShellPlayerRuntime.Support = runtime.support
-    val nativeAddon: NativePlayerAddon = kernel.nativeAddon
     val sessions: Ref[IO, Map[String, TorrentSession]] = state.sessions
+    val availablePlayerPlugins: Vector[ElectronShellPlayerPlugins.PlayerPlugin] = runtime.playerPlugins
 
   private[shell] final class LifecycleContext(runtime: ElectronShellRuntime)
       extends RuntimeContext(runtime),
@@ -182,6 +194,7 @@ private[shell] object ElectronShellRuntimeContexts:
     export runtime.player.{
       attachNativePlayer,
       disposeNativePlayer,
+      listPlayerPlugins,
       nativePlayerAddSubtitle,
       nativePlayerPause,
       nativePlayerPlay,
@@ -196,6 +209,7 @@ private[shell] object ElectronShellRuntimeContexts:
       prepareNativeItem,
       prioritizeCurrentTorrentRelativeSeek,
       prioritizeCurrentTorrentSeek,
+      setActivePlayerPlugin,
       setNativePlayerVisible,
       toggleWindowFullscreen
     }

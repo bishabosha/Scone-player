@@ -102,6 +102,17 @@ object TrackInfo:
   given Encoder[TrackInfo] = deriveEncoder
   given Decoder[TrackInfo] = deriveDecoder
 
+final case class PlayerPluginDescriptor(
+    id: String,
+    name: String,
+    kind: String,
+    bundled: Boolean,
+    available: Boolean = true
+)
+object PlayerPluginDescriptor:
+  given Encoder[PlayerPluginDescriptor] = deriveEncoder
+  given Decoder[PlayerPluginDescriptor] = deriveDecoder
+
 final case class PlaybackSnapshot(
     active: Boolean,
     loaded: Boolean,
@@ -116,6 +127,7 @@ final case class PlaybackSnapshot(
     buffered: Double,
     audioTracks: List[TrackInfo],
     subtitleTracks: List[TrackInfo],
+    pluginId: Option[String] = None,
     itemId: Option[String] = None,
     loadRequestId: Option[Long] = None
 )
@@ -125,7 +137,8 @@ object PlaybackSnapshot:
 
 final case class PlayerPrepareRequest(
     item: SourceItem,
-    loadRequestId: Long
+    loadRequestId: Long,
+    pluginId: Option[String] = None
 )
 object PlayerPrepareRequest:
   given Encoder[PlayerPrepareRequest] = deriveEncoder
@@ -134,6 +147,7 @@ object PlayerPrepareRequest:
 final case class PlayerReadyAck(
     attached: Boolean,
     visible: Boolean,
+    pluginId: String,
     snapshot: PlaybackSnapshot
 )
 object PlayerReadyAck:
