@@ -7,6 +7,7 @@ import scala.sys.process.{Process, ProcessLogger}
 lazy val fastLinkAll = taskKey[Unit]("Fast-link the renderer, Electron shell, and preload bridge")
 lazy val fullLinkAll = taskKey[Unit]("Full-link the renderer, Electron shell, and preload bridge")
 lazy val stageBackendScalaLib = taskKey[File]("Build and stage the Scala Native BACKEND static library for node-gyp")
+lazy val prepareBackendRuntime = taskKey[File]("Fetch and stage the declared BACKEND runtime for local builds and packaging")
 lazy val buildNativeAddon = taskKey[File]("Build and codesign the native BACKEND node addon for Electron")
 lazy val prepareDev = taskKey[Unit]("Build the native addon as needed and fast-link the renderer, Electron shell, and preload bridge")
 lazy val prepareProd = taskKey[Unit]("Build the native addon as needed and full-link the renderer, Electron shell, and preload bridge")
@@ -17,20 +18,25 @@ ThisBuild / scalaVersion := "3.8.2"
 
 val rootDir = file(".")
 val nativeDir = rootDir / "electron" / "native"
-val vendoredBackendDir = rootDir / "vendor" / "backend"
-val vendoredBackendHeader = vendoredBackendDir / "include" / "backend" / "backend.h"
-val vendoredBackendLib = vendoredBackendDir / "lib" / "libbackend.dylib"
-val vendoredBackendCoreLib = vendoredBackendDir / "lib" / "libbackendcore.dylib"
+val backendVersionFile = rootDir / "backend-version.txt"
+val backendFetchScript = rootDir / "scripts" / "fetch_backend.sh"
+val backendRuntimeDir = rootDir / "target" / "backend"
+val backendRuntimeStamp = backendRuntimeDir / ".backend-version"
+val backendRuntimeHeader = backendRuntimeDir / "include" / "backend" / "backend.h"
+val backendRuntimeLib = backendRuntimeDir / "lib" / "libbackend.dylib"
+val backendRuntimeCoreLib = backendRuntimeDir / "lib" / "libbackendcore.dylib"
 val stagedBackendScalaLib = nativeDir / "build-support" / "libbackendscala.a"
 val nativeAddonOutput = nativeDir / "build" / "Release" / "backend_player.node"
 val nativeAddonSources = Seq(
   rootDir / "package.json",
   rootDir / "package-lock.json",
   rootDir / "build.sbt",
+  backendVersionFile,
+  backendFetchScript,
   rootDir / "project" / "plugins.sbt",
-  vendoredBackendHeader,
-  vendoredBackendLib,
-  vendoredBackendCoreLib,
+  backendRuntimeHeader,
+  backendRuntimeLib,
+  backendRuntimeCoreLib,
   nativeDir / "binding.gyp",
   nativeDir / "backend_player.mm",
   nativeDir / "backend_player_scala.h"
@@ -51,6 +57,10 @@ def newestMtime(files: Iterable[File]): Long =
 
 def missingFiles(files: Iterable[File]): Seq[File] =
   files.iterator.filterNot(_.exists).toSeq
+
+def readStampValue(file: File, key: String): Option[String] =
+  if (!file.exists) None
+  else IO.readLines(file).collectFirst { case line if line.startsWith(s"$key=") => line.stripPrefix(s"$key=") }
 
 lazy val commonScalaJsSettings = Seq(
   libraryDependencies ++= Seq(
@@ -143,17 +153,38 @@ lazy val root = project
       .withModuleSplitStyle(ModuleSplitStyle.SmallModulesFor(List("metalsmediaplayer")))
     },
     Compile / fastLinkJS / scalaJSLinkerConfig ~= (_.withSourceMap(false)),
+    prepareBackendRuntime := {
+      val log = streams.value.log
+      val requestedVersion = IO.read(backendVersionFile).trim
+
+      if (requestedVersion.isEmpty) {
+        sys.error(s"BACKEND version file is empty: ${backendVersionFile.getAbsolutePath}")
+      }
+
+      val requiredFiles = Seq(backendRuntimeHeader, backendRuntimeLib, backendRuntimeCoreLib)
+      val stagedVersion = readStampValue(backendRuntimeStamp, "version")
+      val shouldFetch = stagedVersion.forall(_ != requestedVersion) || missingFiles(requiredFiles).nonEmpty
+
+      if (shouldFetch) {
+        runCommand(Seq(backendFetchScript.getAbsolutePath, backendRuntimeDir.getAbsolutePath), rootDir, log)
+      }
+
+      val missingAfterFetch = missingFiles(requiredFiles)
+      if (missingAfterFetch.nonEmpty) {
+        sys.error(
+          s"Fetched BACKEND runtime is incomplete: ${missingAfterFetch.map(_.getAbsolutePath).mkString(", ")}"
+        )
+      }
+
+      val finalVersion = readStampValue(backendRuntimeStamp, "version").getOrElse(requestedVersion)
+      log.info(s"Using BACKEND runtime $finalVersion from ${backendRuntimeDir.getAbsolutePath}")
+      backendRuntimeDir
+    },
     buildNativeAddon := {
       val log = streams.value.log
       val python = sys.env.getOrElse("PYTHON", "/usr/bin/python3")
+      prepareBackendRuntime.value
       val stagedLib = (backendNative / stageBackendScalaLib).value
-      val missingBackendInputs = missingFiles(Seq(vendoredBackendHeader, vendoredBackendLib, vendoredBackendCoreLib))
-      if (missingBackendInputs.nonEmpty) {
-        sys.error(
-          s"Vendored BACKEND files are missing: ${missingBackendInputs.map(_.getAbsolutePath).mkString(", ")}. " +
-            "Run ./scripts/vendor_backend.sh (or npm run backend:vendor) to copy BACKEND into vendor/backend."
-        )
-      }
       val inputs = (nativeAddonSources :+ stagedLib).filter(_.exists).toSet
       val shouldRebuild =
         !nativeAddonOutput.exists || newestMtime(inputs) > nativeAddonOutput.lastModified

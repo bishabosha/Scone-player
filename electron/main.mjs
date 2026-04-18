@@ -9,7 +9,7 @@ const appRoot = fileURLToPath(new URL("..", import.meta.url));
 app.setAppPath(appRoot);
 process.env.MESA_BACKEND_ROOT = app.isPackaged
   ? join(process.resourcesPath, "backend")
-  : join(appRoot, "vendor", "backend");
+  : join(appRoot, "target", "backend");
 globalThis.__backendAddon = require("./native/build/Release/backend_player.node");
 
 const target = app.isPackaged

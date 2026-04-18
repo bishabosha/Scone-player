@@ -7,7 +7,9 @@
   "main": "electron/main.mjs",
   "scripts": {
     "icon:generate": "swift -module-cache-path /tmp/swift-module-cache ./scripts/generate_app_icon.swift",
-    "backend:vendor": "./scripts/vendor_backend.sh",
+    "backend:fetch": "./scripts/fetch_backend.sh",
+    "backend:stage-local": "./scripts/vendor_backend.sh",
+    "backend:vendor": "npm run backend:stage-local",
     "native:build": "PYTHON=/usr/bin/python3 sbt --client root/buildNativeAddon",
     "dev:prepare": "PYTHON=/usr/bin/python3 sbt --client root/prepareDev",
     "dev:scalajs": "sbt --client ~fastLinkAll",
@@ -45,7 +47,7 @@
     },
     "extraResources": [
       {
-        "from": "vendor/backend",
+        "from": "target/backend",
         "to": "backend",
         "filter": [
           "**/*"
