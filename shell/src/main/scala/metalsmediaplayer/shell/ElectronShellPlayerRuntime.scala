@@ -130,21 +130,15 @@ object ElectronShellPlayerRuntime:
         }.void
       }
 
-    def prepareSnapshot(window: js.Dynamic, item: SourceItem): IO[PlaybackSnapshot] =
+    def prepareSnapshot(window: js.Dynamic, item: SourceItem, loadRequestId: Long): IO[PlaybackSnapshot] =
       decodePlaybackSnapshot(nativeAddon.snapshot(true), window).flatTap { snapshot =>
         if snapshot.loaded then IO.unit
-        else shellDebug(s"native prepare snapshot not yet loaded for ${item.name}; normalizing initial playback state")
+        else shellDebug(s"native prepare snapshot not yet loaded for ${item.name}; waiting for the first playable output")
       }.map(
         _.copy(
-          active = true,
-          loaded = true,
-          currentTime = 0d,
-          duration = 0d,
-          paused = false,
-          ended = false,
-          buffered = 0d,
-          audioTracks = Nil,
-          subtitleTracks = List(TrackInfo("subtitle-off", "Subtitles Off", "subtitle", selected = true))
+          itemId = Some(item.id),
+          loadRequestId = Some(loadRequestId),
+          ended = false
         )
       )
 
@@ -176,7 +170,7 @@ object ElectronShellPlayerRuntime:
               setCurrentPlayerItem(Some(item))
               setCurrentPlayerLoadRequestId(Some(request.loadRequestId))
             } *>
-            prepareSnapshot(window, item).map { snapshot =>
+            prepareSnapshot(window, item, request.loadRequestId).map { snapshot =>
               PlayerReadyAck(
                 attached = true,
                 visible = true,

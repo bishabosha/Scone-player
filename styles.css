@@ -636,6 +636,32 @@ textarea:focus {
   background: transparent;
 }
 
+.player-loading {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  background: #000;
+  transition: opacity 180ms ease;
+}
+
+.player-loading.visible {
+  opacity: 1;
+}
+
+.player-loading.hidden {
+  opacity: 0;
+}
+
+.player-loading-label {
+  font-size: 14px;
+  color: rgba(255, 255, 255, 0.86);
+  letter-spacing: 0;
+}
+
 .player-overlay {
   position: absolute;
   inset: 0;

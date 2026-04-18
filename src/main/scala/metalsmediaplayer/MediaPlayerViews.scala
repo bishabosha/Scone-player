@@ -310,6 +310,18 @@ private[metalsmediaplayer] object MediaPlayerViews:
         )
       ),
       div(
+        cls <-- state.map { current =>
+          List(
+            "player-loading",
+            if current.screen == Screen.Player && current.activeId.nonEmpty && !current.playback.loaded then "visible" else "hidden"
+          )
+        },
+        div(
+          cls := "player-loading-label",
+          "Loading media..."
+        )
+      ),
+      div(
         cls <-- state.map(current => List("player-overlay", if current.chromeVisible then "visible" else "hidden")),
         div(
           cls := "overlay-top",

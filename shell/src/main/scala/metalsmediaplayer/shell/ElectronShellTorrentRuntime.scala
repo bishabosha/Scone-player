@@ -82,6 +82,10 @@ object ElectronShellTorrentRuntime:
         )
       )
 
+    private val torrentFileScanBatchSize = 160
+    private val torrentItemBuildBatchSize = 96
+    private val torrentRangeBatchSize = 96
+
     private def registerTorrentSession(input: String): IO[Unit] =
       IO {
         val sessionId = RandomUUID()
@@ -91,7 +95,7 @@ object ElectronShellTorrentRuntime:
           torrent = torrent,
           server = None,
           baseUrl = None,
-          activeFileIndex = 0,
+          activeFileIndex = -1,
           playableItems = Nil,
           status = defaultTorrentStatus(sessionId),
           lastStatusEmitAt = 0L,
@@ -206,48 +210,148 @@ object ElectronShellTorrentRuntime:
           ResolveResponse(Nil, Nil)
         }
 
-    def buildTorrentItems(session: TorrentSession): IO[ResolveResponse] =
-      createTorrentServer(session).flatMap { baseUrl =>
-        val files = torrentFiles(session).toList
-        val playableEntries = files.zipWithIndex
-          .filter(entry => videoExtensions.contains(lowerExt(entry._1.selectDynamic("name").toString)))
-          .sortBy(entry => -torrentFileScore(entry._1))
-        val subtitleEntries = files.zipWithIndex.filter(entry => subtitleExtensions.contains(lowerExt(entry._1.selectDynamic("name").toString)))
+    private def scanTorrentFiles(
+        files: js.Array[js.Dynamic]
+    ): IO[(List[(js.Dynamic, Int)], List[(js.Dynamic, Int)], Option[Int])] =
+      final case class ScanState(
+          nextIndex: Int,
+          playableAcc: List[(js.Dynamic, Int)],
+          subtitleAcc: List[(js.Dynamic, Int)],
+          bestPlayable: Option[(Int, Double)]
+      )
 
-        if playableEntries.isEmpty then
-          IO.pure(ResolveResponse(Nil, List("No playable video files were found in this torrent.")))
-        else
-          val defaultFileIndex = playableEntries.head._2
-          session.activeFileIndex = defaultFileIndex
-          session.baseUrl = Some(baseUrl)
-          session.playableItems = playableEntries.map { case (file, fileIndex) =>
-            SourceItem(
-              id = s"${session.sessionId}:$fileIndex",
-              kind = "stream",
-              name = basename(file.selectDynamic("name").toString),
-              path = None,
-              uri = Some(s"$baseUrl/file/$fileIndex"),
-              playbackUrl = s"$baseUrl/file/$fileIndex",
-              sourceType = "torrent",
-              streamSessionId = Some(session.sessionId),
-              streamIndex = Some(fileIndex),
-              subtitleCandidates = subtitleEntries.map { case (subtitleFile, subtitleIndex) =>
+      cats.Monad[IO]
+        .iterateUntilM(ScanState(0, Nil, Nil, None)) { state =>
+          if state.nextIndex >= files.length then IO.pure(state)
+          else
+            IO {
+              val batchEnd = math.min(files.length, state.nextIndex + torrentFileScanBatchSize)
+              var index = state.nextIndex
+              var batchPlayableAcc = state.playableAcc
+              var batchSubtitleAcc = state.subtitleAcc
+              var batchBestPlayable = state.bestPlayable
+
+              while index < batchEnd do
+                val file = files(index)
+                val ext = lowerExt(file.selectDynamic("name").toString)
+
+                if videoExtensions.contains(ext) then
+                  batchPlayableAcc = (file, index) :: batchPlayableAcc
+                  val score = torrentFileScore(file)
+                  if batchBestPlayable.forall { case (_, bestScore) => score > bestScore } then
+                    batchBestPlayable = Some((index, score))
+                else if subtitleExtensions.contains(ext) then
+                  batchSubtitleAcc = (file, index) :: batchSubtitleAcc
+
+                index += 1
+
+              ScanState(batchEnd, batchPlayableAcc, batchSubtitleAcc, batchBestPlayable)
+            }.flatMap { nextState =>
+              if nextState.nextIndex >= files.length then IO.pure(nextState)
+              else IO.cede.as(nextState)
+            }
+        }(_.nextIndex >= files.length)
+        .map { finalState =>
+          (
+            finalState.playableAcc.reverse,
+            finalState.subtitleAcc.reverse,
+            finalState.bestPlayable.map(_._1)
+          )
+        }
+
+    private def buildTorrentSubtitleCandidates(
+        session: TorrentSession,
+        baseUrl: String,
+        subtitleEntries: List[(js.Dynamic, Int)]
+    ): IO[List[SubtitleCandidate]] =
+      final case class BuildState(
+          remaining: List[(js.Dynamic, Int)],
+          acc: List[SubtitleCandidate]
+      )
+
+      cats.Monad[IO]
+        .iterateUntilM(BuildState(subtitleEntries, Nil)) { state =>
+          state.remaining match
+            case Nil => IO.pure(state)
+            case remaining =>
+              val (batch, rest) = remaining.splitAt(torrentItemBuildBatchSize)
+              val nextAcc = batch.foldLeft(state.acc) { case (candidates, (subtitleFile, subtitleIndex)) =>
                 SubtitleCandidate(
                   id = s"${session.sessionId}:subtitle:$subtitleIndex",
                   name = basename(subtitleFile.selectDynamic("name").toString),
                   sourceUrl = s"$baseUrl/file/$subtitleIndex",
                   kind = "torrent-sidecar",
                   language = None
-                )
-              },
-              requestHeaders = Map.empty,
-              isHls = false
-            )
-          }
+                ) :: candidates
+              }
+              val nextState = BuildState(rest, nextAcc)
 
-          prioritizeTorrentFile(session, defaultFileIndex) *>
-            refreshTorrentStatus(session, "ready", s"Ready to play ${optString(session.torrent, "name").getOrElse("torrent")}.")
-            .as(ResolveResponse(session.playableItems, Nil))
+              if rest.isEmpty then IO.pure(nextState)
+              else IO.cede.as(nextState)
+        }(_.remaining.isEmpty)
+        .map(_.acc.reverse)
+
+    def buildTorrentItems(session: TorrentSession): IO[ResolveResponse] =
+      createTorrentServer(session).flatMap { baseUrl =>
+        scanTorrentFiles(torrentFiles(session)).flatMap { case (playableEntries, subtitleEntries, maybeDefaultFileIndex) =>
+          if playableEntries.isEmpty then
+            IO.pure(ResolveResponse(Nil, List("No playable video files were found in this torrent.")))
+          else
+            val defaultFileIndex = maybeDefaultFileIndex.getOrElse(playableEntries.head._2)
+            val orderedPlayableEntries =
+              playableEntries.filter(_._2 == defaultFileIndex) ++ playableEntries.filterNot(_._2 == defaultFileIndex)
+
+            def buildPlayableItems(
+                remaining: List[(js.Dynamic, Int)],
+                subtitleCandidates: List[SubtitleCandidate]
+            ): IO[List[SourceItem]] =
+              final case class BuildState(
+                  remaining: List[(js.Dynamic, Int)],
+                  acc: List[SourceItem]
+              )
+
+              cats.Monad[IO]
+                .iterateUntilM(BuildState(remaining, Nil)) { state =>
+                  state.remaining match
+                    case Nil => IO.pure(state)
+                    case remaining =>
+                      val (batch, rest) = remaining.splitAt(torrentItemBuildBatchSize)
+                      val nextAcc = batch.foldLeft(state.acc) { case (items, (file, fileIndex)) =>
+                        SourceItem(
+                          id = s"${session.sessionId}:$fileIndex",
+                          kind = "stream",
+                          name = basename(file.selectDynamic("name").toString),
+                          path = None,
+                          uri = Some(s"$baseUrl/file/$fileIndex"),
+                          playbackUrl = s"$baseUrl/file/$fileIndex",
+                          sourceType = "torrent",
+                          streamSessionId = Some(session.sessionId),
+                          streamIndex = Some(fileIndex),
+                          subtitleCandidates = subtitleCandidates,
+                          requestHeaders = Map.empty,
+                          isHls = false
+                        ) :: items
+                      }
+                      val nextState = BuildState(rest, nextAcc)
+
+                      if rest.isEmpty then IO.pure(nextState)
+                      else IO.cede.as(nextState)
+                }(_.remaining.isEmpty)
+                .map(_.acc.reverse)
+
+            IO {
+              session.activeFileIndex = defaultFileIndex
+              session.baseUrl = Some(baseUrl)
+            } *>
+              buildTorrentSubtitleCandidates(session, baseUrl, subtitleEntries).flatMap { subtitleCandidates =>
+                buildPlayableItems(orderedPlayableEntries, subtitleCandidates).flatMap { playableItems =>
+                  IO(session.playableItems = playableItems) *>
+                    prioritizeTorrentFile(session, defaultFileIndex) *>
+                    refreshTorrentStatus(session, "ready", s"Ready to play ${optString(session.torrent, "name").getOrElse("torrent")}.")
+                      .as(ResolveResponse(playableItems, Nil))
+                }
+              }
+        }
       }
 
     def torrentAvailableRanges(session: TorrentSession): IO[List[ProgressSpan]] =
@@ -272,41 +376,50 @@ object ElectronShellTorrentRuntime:
 
                 if fileLength <= 0d || startPiece < 0 || endPiece < startPiece || pieceLength <= 0d then IO.pure(Nil)
                 else
-                  val batchSize = 320
+                  val batchSize = torrentRangeBatchSize
 
-                  def loop(
+                  final case class RangeState(
                       nextPieceIndex: Int,
                       currentRange: Option[(Double, Double)],
                       acc: List[ProgressSpan]
-                  ): IO[List[ProgressSpan]] =
-                    val batchEnd = math.min(endPiece, nextPieceIndex + batchSize - 1)
-                    var openRange = currentRange
-                    var ranges = acc
-                    var pieceIndex = nextPieceIndex
+                  )
 
-                    while pieceIndex <= batchEnd do
-                      if torrentBitfieldHas(bitfield, pieceIndex) then
-                        val pieceStart = pieceIndex.toDouble * pieceLength
-                        val pieceEnd = pieceStart + torrentPieceLength(session.torrent, pieceIndex)
-                        val overlapStart = math.max(pieceStart, fileOffset)
-                        val overlapEnd = math.min(pieceEnd, fileOffset + fileLength)
+                  cats.Monad[IO]
+                    .iterateUntilM(RangeState(startPiece, None, Nil)) { state =>
+                      if state.nextPieceIndex > endPiece then IO.pure(state)
+                      else
+                        IO {
+                          val batchEnd = math.min(endPiece, state.nextPieceIndex + batchSize - 1)
+                          var openRange = state.currentRange
+                          var ranges = state.acc
+                          var pieceIndex = state.nextPieceIndex
 
-                        if overlapEnd > overlapStart then
-                          val normalized = (
-                            clamp01((overlapStart - fileOffset) / fileLength),
-                            clamp01((overlapEnd - fileOffset) / fileLength)
-                          )
-                          val merged = mergeProgressSpan(openRange, normalized, ranges)
-                          openRange = merged._1
-                          ranges = merged._2
+                          while pieceIndex <= batchEnd do
+                            if torrentBitfieldHas(bitfield, pieceIndex) then
+                              val pieceStart = pieceIndex.toDouble * pieceLength
+                              val pieceEnd = pieceStart + torrentPieceLength(session.torrent, pieceIndex)
+                              val overlapStart = math.max(pieceStart, fileOffset)
+                              val overlapEnd = math.min(pieceEnd, fileOffset + fileLength)
 
-                      pieceIndex += 1
+                              if overlapEnd > overlapStart then
+                                val normalized = (
+                                  clamp01((overlapStart - fileOffset) / fileLength),
+                                  clamp01((overlapEnd - fileOffset) / fileLength)
+                                )
+                                val merged = mergeProgressSpan(openRange, normalized, ranges)
+                                openRange = merged._1
+                                ranges = merged._2
 
-                    if batchEnd >= endPiece then
-                      IO.pure(finalizeProgressSpans(openRange, ranges))
-                    else IO.cede *> loop(batchEnd + 1, openRange, ranges)
+                            pieceIndex += 1
 
-                  loop(startPiece, None, Nil).flatTap { ranges =>
+                          RangeState(batchEnd + 1, openRange, ranges)
+                        }.flatMap { nextState =>
+                          if nextState.nextPieceIndex > endPiece then IO.pure(nextState)
+                          else IO.cede.as(nextState)
+                        }
+                    }(_.nextPieceIndex > endPiece)
+                    .map(state => finalizeProgressSpans(state.currentRange, state.acc))
+                    .flatTap { ranges =>
                     IO {
                       session.cachedAvailableRanges = ranges
                       session.lastAvailableRangesAt = System.currentTimeMillis()
@@ -414,15 +527,25 @@ object ElectronShellTorrentRuntime:
         session.statusRefreshWorkerScheduled = true
         enqueueCallback(processTorrentStatusRefresh(session))
 
-    def processTorrentStatusRefresh(session: TorrentSession): IO[Unit] =
+    private def drainOneTorrentStatusRefresh(session: TorrentSession): IO[Unit] =
       IO(session.pendingStatusRefresh).flatMap {
         case None =>
-          IO(session.statusRefreshWorkerScheduled = false)
+          IO.unit
         case Some((phase, message, minimumEmitGapMillis)) =>
           IO(session.pendingStatusRefresh = None) *>
-            refreshTorrentStatus(session, phase, message, minimumEmitGapMillis).attempt *>
-            processTorrentStatusRefresh(session)
+            refreshTorrentStatus(session, phase, message, minimumEmitGapMillis).attempt.void *>
+            IO.cede
       }
+
+    private def torrentStatusRefreshQueueDrained(session: TorrentSession): IO[Boolean] =
+      IO {
+        val drained = session.pendingStatusRefresh.isEmpty
+        if drained then session.statusRefreshWorkerScheduled = false
+        drained && session.pendingStatusRefresh.isEmpty
+      }
+
+    def processTorrentStatusRefresh(session: TorrentSession): IO[Unit] =
+      drainOneTorrentStatusRefresh(session).untilM_(torrentStatusRefreshQueueDrained(session))
 
     def selectTorrentFile(sessionId: String, fileIndex: Int): IO[Option[SourceItem]] =
       sessions.get.map(_.get(sessionId)).flatMap {

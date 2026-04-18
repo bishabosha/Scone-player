@@ -590,6 +590,7 @@ private[metalsmediaplayer] final class MediaPlayerController(
               subtitleCandidates = resolvedItem.subtitleCandidates
             )
           ) *>
+          IO.cede *>
           loadSource(resolvedItem, loadRequestId) *>
           IO.cede *>
           focusPlayerShell
@@ -722,7 +723,12 @@ private[metalsmediaplayer] final class MediaPlayerController(
           showNotice(Notice(event.name.getOrElse("Notice"), event.message.getOrElse("")))
         case "torrent-status" =>
           event.status.traverse_(status =>
-            state.update(current => current.copy(torrentStatuses = current.torrentStatuses.updated(status.sessionId, status)))
+            state.update { current =>
+              current.torrentStatuses.get(status.sessionId) match
+                case Some(existing) if existing == status => current
+                case _ =>
+                  current.copy(torrentStatuses = current.torrentStatuses.updated(status.sessionId, status))
+            }
           )
         case "playback" =>
           event.playback.traverse_(snapshot =>
