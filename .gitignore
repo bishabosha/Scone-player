@@ -17,7 +17,6 @@ player-plugins/*/generated/
 player-plugins/*/native/build-support/
 player-plugins/*/runtime/
 dist/
-public/icon.png
 public/icon.icns
 public/icon.iconset/
 .bsp/
