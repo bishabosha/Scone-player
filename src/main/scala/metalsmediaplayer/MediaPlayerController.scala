@@ -45,6 +45,12 @@ private[metalsmediaplayer] final class MediaPlayerController(
 
   private def nowMillis: IO[Long] = IO.realTime.map(_.toMillis)
 
+  private def awaitNextAnimationFrame: IO[Unit] =
+    IO.async_[Unit] { callback =>
+      dom.window.requestAnimationFrame(_ => callback(Right(())))
+      ()
+    }
+
   private def logDebug(message: String): IO[Unit] =
     IO {
       val stamp = new js.Date().toISOString().substring(11, 23)
@@ -281,6 +287,13 @@ private[metalsmediaplayer] final class MediaPlayerController(
       }
     }.handleErrorWith(reportAsyncError("focus player shell", _))
 
+  private def focusUrlModalInput: IO[Unit] =
+    IO {
+      Option(dom.document.getElementById(urlModalInputId)).foreach { element =>
+        element.asInstanceOf[js.Dynamic].focus().asInstanceOf[Unit]
+      }
+    }.handleErrorWith(reportAsyncError("focus url modal input", _))
+
   private def hasEditableFocusNow: Boolean =
     Option(dom.document.activeElement).exists { element =>
       val tag = Option(element.tagName).getOrElse("").toLowerCase
@@ -354,7 +367,11 @@ private[metalsmediaplayer] final class MediaPlayerController(
     state.get.flatMap { current =>
       if current.screen != Screen.Player then IO.unit
       else
-        reclaimPlayerFocus *>
+        val refreshFocus =
+          if current.urlModalOpen then IO.unit
+          else reclaimPlayerFocus
+
+        refreshFocus *>
           ShellBridge.playerSnapshot(includeTracks = false)
             .flatMap(snapshot => syncPlaybackSnapshot(snapshot, includeTracks = false).void)
             .handleErrorWith(error => logDebug(s"window activation playback refresh failed: ${errorText(error)}")) *>
@@ -412,10 +429,12 @@ private[metalsmediaplayer] final class MediaPlayerController(
     state.update(_.copy(urlModalOpen = open, menuOpen = None, chromeVisible = true)) *> syncChromeAutoHide
 
   def openUrlModal: IO[Unit] =
-    noteInteraction *> setUrlModal(true)
+    noteInteraction *> setUrlModal(true) *> awaitNextAnimationFrame *> focusUrlModalInput
 
   def closeUrlModal: IO[Unit] =
-    noteInteraction *> setUrlModal(false)
+    noteInteraction *> setUrlModal(false) *> state.get.flatMap { current =>
+      if current.screen == Screen.Player then focusPlayerShell else IO.unit
+    }
 
   def toggleUrlModal(open: Boolean): IO[Unit] =
     if open then openUrlModal else closeUrlModal
@@ -498,9 +517,15 @@ private[metalsmediaplayer] final class MediaPlayerController(
 
   def openMenu(name: String): IO[Unit] =
     state.get.flatMap { current =>
-      val wasAlreadyOpen = current.menuOpen.contains(name)
-      state.update(_.copy(menuOpen = Some(name), chromeVisible = true)) *>
-        logDebug(s"menu open: $name${if wasAlreadyOpen then " (already open)" else ""}") *>
+      val nextMenu =
+        if current.menuOpen.contains(name) then None else Some(name)
+      val action =
+        nextMenu match
+          case Some(_) => "open"
+          case None    => "close"
+
+      state.update(_.copy(menuOpen = nextMenu, chromeVisible = true)) *>
+        logDebug(s"menu $action: $name") *>
         syncChromeAutoHide
     }
 

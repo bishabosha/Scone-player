@@ -128,12 +128,12 @@ private[metalsmediaplayer] object MediaPlayerViews:
         ).filter(_.nonEmpty)
       },
       onDragEnter --> (_.evalMap(_ => controller.setDropActive(true) *> controller.noteInteraction).drain),
-      onDragOver --> (_.evalMap(event => IO(event.preventDefault) *> controller.setDropActive(true)).drain),
+      onDragOver --> (_.evalMap(event => event.preventDefault *> controller.setDropActive(true)).drain),
       onDragLeave --> (_.evalMap(_ => controller.setDropActive(false)).drain),
       onDrop --> (_.evalMap { event =>
         val files = event.asInstanceOf[js.Dynamic].dataTransfer.files.asInstanceOf[js.Array[js.Dynamic]].toList
         val paths = files.flatMap(file => file.selectDynamic("path").asInstanceOf[js.UndefOr[String]].toOption)
-        IO(event.preventDefault) *> controller.setDropActive(false) *> controller.handleDroppedFiles(paths)
+        event.preventDefault *> controller.setDropActive(false) *> controller.handleDroppedFiles(paths)
       }.drain),
       div(
         cls := "home-columns",
@@ -457,7 +457,7 @@ private[metalsmediaplayer] object MediaPlayerViews:
                 if current.menuOpen.contains("audio") then "active" else ""
               ).filter(_.nonEmpty)
             ),
-            onMouseDown --> (_.evalMap(event => IO(event.stopPropagation)).drain),
+            onMouseDown --> (_.evalMap(_.stopPropagation).drain),
             onClick(controller.openMenu("audio")),
             span(cls := "icon-glyph icon-waveform"),
             span(cls := "sr-only", "Audio Tracks")
@@ -471,7 +471,7 @@ private[metalsmediaplayer] object MediaPlayerViews:
                 if current.menuOpen.contains("subtitles") then "active" else ""
               ).filter(_.nonEmpty)
             ),
-            onMouseDown --> (_.evalMap(event => IO(event.stopPropagation)).drain),
+            onMouseDown --> (_.evalMap(_.stopPropagation).drain),
             onClick(controller.openMenu("subtitles")),
             span(cls := "icon-glyph icon-subtitles"),
             span(cls := "sr-only", "Subtitles")
@@ -538,12 +538,12 @@ private[metalsmediaplayer] object MediaPlayerViews:
           if current.menuOpen.contains("audio") then "menu-visible" else "menu-hidden"
         )
       ),
-      onMouseDown --> (_.evalMap(event => IO(event.stopPropagation)).drain),
+      onMouseDown --> (_.evalMap(_.stopPropagation).drain),
       h4("Audio Tracks"),
       children <-- menuState.map(_.audioTracks.map { track =>
         button(
           cls := (if track.selected then "menu-item selected" else "menu-item"),
-          onMouseDown --> (_.evalMap(event => IO(event.stopPropagation) *> controller.closeMenus *> controller.selectAudio(track.id)).drain),
+          onMouseDown --> (_.evalMap(_.stopPropagation *> controller.closeMenus *> controller.selectAudio(track.id)).drain),
           track.label
         )
       })
@@ -562,26 +562,26 @@ private[metalsmediaplayer] object MediaPlayerViews:
           if current.menuOpen.contains("subtitles") then "menu-visible" else "menu-hidden"
         )
       ),
-      onMouseDown --> (_.evalMap(event => IO(event.stopPropagation)).drain),
+      onMouseDown --> (_.evalMap(_.stopPropagation).drain),
       h4("Subtitles"),
       children <-- menuState.map { current =>
         val loadSubtitleAction =
           button(
             cls := "menu-item menu-item-secondary",
-            onMouseDown --> (_.evalMap(event => IO(event.stopPropagation) *> controller.closeMenus *> controller.openSubtitleDialog).drain),
+            onMouseDown --> (_.evalMap(_.stopPropagation *> controller.closeMenus *> controller.openSubtitleDialog).drain),
             "Load Subtitle…"
           )
         val attachedTracks = current.subtitleTracks.map { track =>
           button(
             cls := (if track.selected then "menu-item selected" else "menu-item"),
-            onMouseDown --> (_.evalMap(event => IO(event.stopPropagation) *> controller.closeMenus *> controller.selectSubtitle(track.id)).drain),
+            onMouseDown --> (_.evalMap(_.stopPropagation *> controller.closeMenus *> controller.selectSubtitle(track.id)).drain),
             track.label
           )
         }
         val candidates = current.subtitleCandidates.map { candidate =>
           button(
             cls := "menu-item menu-item-secondary",
-            onMouseDown --> (_.evalMap(event => IO(event.stopPropagation) *> controller.closeMenus *> controller.attachSubtitleCandidate(candidate)).drain),
+            onMouseDown --> (_.evalMap(_.stopPropagation *> controller.closeMenus *> controller.attachSubtitleCandidate(candidate)).drain),
             s"Attach ${candidate.name}"
           )
         }
@@ -626,8 +626,10 @@ private[metalsmediaplayer] object MediaPlayerViews:
   def urlModal(state: SignallingRef[IO, AppState], controller: MediaPlayerController) =
     div(
       cls <-- state.map(current => List("modal-shell", if current.urlModalOpen then "visible" else "hidden")),
+      onClick(controller.closeUrlModal),
       div(
         cls := "modal-card",
+        onClick --> (_.evalMap(_.stopPropagation).drain),
         div(cls := "modal-kicker", "Queue A Stream"),
         h2("Open URL"),
         p("Paste a direct media URL, HLS playlist, magnet link, remote .torrent URL, or a page that needs stream extraction."),
@@ -635,9 +637,17 @@ private[metalsmediaplayer] object MediaPlayerViews:
           cls := "modal-field",
           textArea.withSelf { self =>
             (
+              idAttr := urlModalInputId,
               placeholder := "https://example.com/video.m3u8 or magnet:?xt=urn:btih:...",
               value <-- state.map(_.urlDraft),
-              onInput --> (_.evalMap(_ => self.value.get.flatMap(controller.setUrlDraft)).drain)
+              onInput --> (_.evalMap(_ => self.value.get.flatMap(controller.setUrlDraft)).drain),
+              onKeyDown --> (_.evalMap { event =>
+                if event.key == "Escape" then
+                  event.preventDefault *> controller.closeUrlModal
+                else if event.key == "Enter" && (event.metaKey || event.ctrlKey) then
+                  event.preventDefault *> controller.submitUrl
+                else IO.unit
+              }.drain)
             )
           }
         ),

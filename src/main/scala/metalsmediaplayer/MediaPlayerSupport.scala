@@ -5,6 +5,7 @@ import metalsmediaplayer.shared.*
 object MediaPlayerDomIds:
   val playerVideoId = "player-video"
   val playerShellId = "player-shell"
+  val urlModalInputId = "url-modal-input"
 
 object MediaPlayerSupport:
   def formatTime(seconds: Double): String =
