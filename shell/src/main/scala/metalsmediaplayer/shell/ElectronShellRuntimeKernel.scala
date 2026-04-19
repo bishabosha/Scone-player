@@ -30,14 +30,14 @@ private[shell] final class ElectronShellRuntimeKernel(
       s"$stamp shell $message"
     }.flatMap { entry =>
       appendDebugLog(entry).handleErrorWith { error =>
-        IO(js.Dynamic.global.console.error("[metals-media-player] shell debug log append failed", error.asInstanceOf[js.Any]))
+          IO(js.Dynamic.global.console.error("[scone] shell debug log append failed", error.asInstanceOf[js.Any]))
       }
     }
 
   def runDetached(label: String)(effect: IO[Unit]): Unit =
     dispatcher.unsafeRunAndForget(
       effect.handleErrorWith { error =>
-        IO(js.Dynamic.global.console.error(s"[metals-media-player] $label failed: ${errorText(error)}", error.asInstanceOf[js.Any]))
+        IO(js.Dynamic.global.console.error(s"[scone] $label failed: ${errorText(error)}", error.asInstanceOf[js.Any]))
           .handleErrorWith(_ => IO.unit) *>
           shellDebug(s"$label failed: ${errorText(error)}").handleErrorWith(_ => IO.unit)
       }

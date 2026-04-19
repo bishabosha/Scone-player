@@ -44,7 +44,7 @@ object ElectronShellSupport:
   val browserFriendlyVideoCodecs = Set("av1", "h264", "hevc", "vp8", "vp9")
   val browserFriendlyAudioCodecs = Set("aac", "alac", "flac", "mp3", "opus", "pcm_s16le", "pcm_s24le", "vorbis")
 
-  val debugLogPath = "/tmp/metals-media-player-debug.log"
+  val debugLogPath = "/tmp/scone-debug.log"
 
   def promiseToIO[A](promise: js.Promise[A]): IO[A] =
     IO.fromFuture(IO(promise.toFuture))

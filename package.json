@@ -1,9 +1,9 @@
 {
-  "name": "metals-media-player",
+  "name": "scone",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Desktop media player built with Electron, Scala.js, Cats Effect, Calico, and Vite.",
+  "description": "Scone is a desktop media player built with Electron, Scala.js, Cats Effect, Calico, and Vite.",
   "main": "electron/main.mjs",
   "config": {
     "pluginApiVersion": "0.1.0-SNAPSHOT"
@@ -36,8 +36,8 @@
     "wait-on": "^8.0.1"
   },
   "build": {
-    "appId": "dev.scone.metals-media-player",
-    "productName": "Metals Media Player",
+    "appId": "io.github.bishabosha.scone",
+    "productName": "Scone",
     "icon": "icon.png",
     "directories": {
       "buildResources": "public"

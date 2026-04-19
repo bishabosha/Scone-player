@@ -6,7 +6,7 @@ repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 required_files=(
   "$repo_root/electron/generated/dev/shell/main.js"
   "$repo_root/electron/generated/dev/preload/main.js"
-  "$repo_root/target/scala-3.8.2/metals-media-player-fastopt/main.js"
+  "$repo_root/target/scala-3.8.2/scone-fastopt/main.js"
 )
 
 while true; do

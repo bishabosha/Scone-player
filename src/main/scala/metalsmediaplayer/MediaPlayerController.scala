@@ -65,13 +65,13 @@ private[metalsmediaplayer] final class MediaPlayerController(
 
         updateDebugConsole *>
           ShellBridge.appendDebugLog(entry).handleErrorWith { error =>
-            IO(js.Dynamic.global.console.error("[metals-media-player] debug log append failed", error.asInstanceOf[js.Any]))
+            IO(js.Dynamic.global.console.error("[scone] debug log append failed", error.asInstanceOf[js.Any]))
           }
       }
     }
 
   private def reportAsyncError(label: String, error: Throwable): IO[Unit] =
-    IO(js.Dynamic.global.console.error(s"[metals-media-player] $label failed: ${errorText(error)}", error.asInstanceOf[js.Any]))
+    IO(js.Dynamic.global.console.error(s"[scone] $label failed: ${errorText(error)}", error.asInstanceOf[js.Any]))
       .handleErrorWith(_ => IO.unit) *>
       logDebug(s"$label failed: ${errorText(error)}").handleErrorWith(_ => IO.unit)
 

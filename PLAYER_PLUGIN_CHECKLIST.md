@@ -68,7 +68,7 @@ Everything backend-specific now lives under `player-plugins/backend`:
 
 What happens during `npm run build`:
 
-1. Root publishes `metals-media-player-plugin-api` to local Ivy
+1. Root publishes `scone-plugin-api` to local Ivy
 2. Each plugin package under `player-plugins/*` runs its own `prepare:prod`
 3. BACKEND stages its runtime under `player-plugins/backend/runtime`
 4. BACKEND builds its node addon from its own sbt/npm build
@@ -78,7 +78,7 @@ What happens during `npm run build`:
 
 For packaged apps, the plugin folder is not bundled into `app.asar`. Users install plugins by placing them under the app resources directory, for example on macOS:
 
-- `Metals Media Player.app/Contents/Resources/player-plugins/backend`
+- `Scone.app/Contents/Resources/player-plugins/backend`
 
 The packaged app includes `Contents/Resources/player-plugins/README.txt` with the expected folder layout.
 

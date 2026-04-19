@@ -6,7 +6,7 @@ lazy val prepareDev = taskKey[Unit]("Fast-link the renderer, Electron shell, and
 lazy val prepareProd = taskKey[Unit]("Full-link the renderer, Electron shell, and preload bridge")
 lazy val publishPluginApiLocal = taskKey[Unit]("Publish the plugin API locally for external plugin builds")
 
-ThisBuild / organization := "dev.scone"
+ThisBuild / organization := "io.github.bishabosha"
 ThisBuild / version := "0.1.0-SNAPSHOT"
 ThisBuild / scalaVersion := "3.8.2"
 
@@ -27,8 +27,8 @@ lazy val pluginApi = project
   .in(file("shared"))
   .enablePlugins(ScalaJSPlugin)
   .settings(
-    name := "metals-media-player-plugin-api",
-    moduleName := "metals-media-player-plugin-api",
+    name := "scone-plugin-api",
+    moduleName := "scone-plugin-api",
     commonScalaJsSettings
   )
 
@@ -37,7 +37,7 @@ lazy val pluginLoader = project
   .enablePlugins(ScalaJSPlugin)
   .dependsOn(pluginApi)
   .settings(
-    name := "metals-media-player-plugin-loader",
+    name := "scone-plugin-loader",
     commonScalaJsSettings,
     scalaJSLinkerConfig ~= (_.withModuleKind(ModuleKind.ESModule)),
     Compile / fastLinkJS / scalaJSLinkerConfig ~= (_.withSourceMap(false)),
@@ -50,7 +50,7 @@ lazy val shell = project
   .enablePlugins(ScalaJSPlugin)
   .dependsOn(pluginApi)
   .settings(
-    name := "metals-media-player-shell",
+    name := "scone-shell",
     commonScalaJsSettings,
     scalaJSUseMainModuleInitializer := true,
     scalaJSLinkerConfig ~= (_.withModuleKind(ModuleKind.ESModule)),
@@ -64,7 +64,7 @@ lazy val preload = project
   .enablePlugins(ScalaJSPlugin)
   .dependsOn(pluginApi)
   .settings(
-    name := "metals-media-player-preload",
+    name := "scone-preload",
     commonScalaJsSettings,
     scalaJSUseMainModuleInitializer := true,
     scalaJSLinkerConfig ~= (_.withModuleKind(ModuleKind.CommonJSModule)),
@@ -79,7 +79,7 @@ lazy val root = project
   .dependsOn(pluginApi)
   .aggregate(pluginApi, pluginLoader, shell, preload)
   .settings(
-    name := "metals-media-player",
+    name := "scone",
     commonScalaJsSettings,
     libraryDependencies ++= Seq(
       "com.armanbilge" %%% "calico" % "0.2.3",

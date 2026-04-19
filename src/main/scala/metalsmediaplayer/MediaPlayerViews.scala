@@ -53,7 +53,7 @@ private[metalsmediaplayer] object MediaPlayerViews:
           cls := "titlebar-group",
           div(
             cls := "brand",
-            strong("Metals Media"),
+            strong("Scone"),
             span("Queue")
           )
         ),
@@ -77,7 +77,7 @@ private[metalsmediaplayer] object MediaPlayerViews:
         cls := "player-titlebar-group",
         div(
           cls := "player-title-copy",
-          div(cls := "player-titlebar-kicker", "Metals Media"),
+          div(cls := "player-titlebar-kicker", "Scone"),
           div(
             cls := "player-titlebar-name",
             state.map(current => activeItem(current).map(_.name).getOrElse("Now Playing"))

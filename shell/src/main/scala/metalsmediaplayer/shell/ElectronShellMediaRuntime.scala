@@ -155,7 +155,7 @@ object ElectronShellMediaRuntime:
         case Some(binaryPath) =>
           for
             sessionId <- IO(RandomUUID())
-            tempDir <- mkTempDir("metals-media-player-compat-")
+            tempDir <- mkTempDir("scone-compat-")
             outputPath = resolvePath(tempDir, "compat.mp4")
             session <- spawnCompatibilitySession(sessionId, sourcePath, tempDir, outputPath, binaryPath)
             _ <- awaitCompatibilityOutput(session)
