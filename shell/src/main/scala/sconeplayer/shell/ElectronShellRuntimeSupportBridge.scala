@@ -26,13 +26,10 @@ private[shell] final class ElectronShellRuntimeSupportBridge(state: ElectronShel
     updateSelectedTorrentFile,
     updateTorrentStatus
   }
-  export ElectronShellHttpSupport.{encodeLocalMediaPath, parseRangeHeader, sanitizeRelativePath, writeCorsHeaders}
+  export ElectronShellHttpSupport.{encodeLocalMediaPath, parseRangeHeader, writeCorsHeaders}
 
   def decodeLocalMediaPath(pathname: String): Option[String] =
     ElectronShellHttpSupport.decodeLocalMediaPath(pathname, state.localMediaToken)
-
-  def decodeCompatibilityRequest(pathname: String): Option[Either[String, (CompatibilitySession, String)]] =
-    ElectronShellHttpSupport.decodeCompatibilityRequest(pathname, state.compatibilitySessions)
 
   def prioritizeTorrentSeek(
       session: TorrentSession,

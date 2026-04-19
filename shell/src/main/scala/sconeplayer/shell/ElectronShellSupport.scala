@@ -41,8 +41,6 @@ object ElectronShellSupport:
   val hlsExtensions = Set(".m3u8")
   val torrentExtensions = Set(".torrent")
   val bonusHints = List("sample", "trailer", "extras", "featurette", "behind", "preview")
-  val browserFriendlyVideoCodecs = Set("av1", "h264", "hevc", "vp8", "vp9")
-  val browserFriendlyAudioCodecs = Set("aac", "alac", "flac", "mp3", "opus", "pcm_s16le", "pcm_s24le", "vorbis")
 
   val debugLogPath = "/tmp/scone-debug.log"
 
@@ -108,28 +106,8 @@ object ElectronShellSupport:
   def decodeUrlPathSegment(value: String): String =
     js.Dynamic.global.decodeURIComponent(value).asInstanceOf[String]
 
-  def ffmpegPath: Option[String] =
-    FFmpegStatic.asInstanceOf[js.UndefOr[String]].toOption.filter(_.nonEmpty)
-
   def tmpDir: String =
     osModule.tmpdir().asInstanceOf[String]
-
-  def normalizeCodecName(value: Option[String]): String =
-    value.getOrElse("").trim.toLowerCase
-
-  def isBrowserFriendlyVideoCodec(value: Option[String]): Boolean =
-    browserFriendlyVideoCodecs.contains(normalizeCodecName(value))
-
-  def isBrowserFriendlyAudioCodec(value: Option[String]): Boolean =
-    browserFriendlyAudioCodecs.contains(normalizeCodecName(value))
-
-  def needsCompatibilityTranscode(probe: MediaProbe): Boolean =
-    val hasSupportedVideo =
-      probe.streams.exists(stream => stream.codecType.contains("video") && isBrowserFriendlyVideoCodec(stream.codecName))
-    val hasUnsupportedAudio =
-      probe.streams.exists(stream => stream.codecType.contains("audio") && !isBrowserFriendlyAudioCodec(stream.codecName))
-
-    hasSupportedVideo && hasUnsupportedAudio
 
   def defaultTorrentStatus(sessionId: String): TorrentStatus =
     TorrentStatus(

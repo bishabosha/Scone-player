@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "description": "Scone is a desktop media player built with Electron, Scala.js, Cats Effect, Calico, and Vite.",
+  "license": "Apache-2.0",
   "main": "electron/main.mjs",
   "config": {
     "pluginApiVersion": "0.1.0-SNAPSHOT"
@@ -22,7 +23,6 @@
     "dist": "npm run icon:generate && npm run build && PYTHON=/usr/bin/python3 electron-builder"
   },
   "dependencies": {
-    "removed-package": "^5.3.0",
     "ffprobe-static": "^3.1.0",
     "mime-types": "^2.1.35",
     "webtorrent": "^2.5.17",
@@ -138,10 +138,7 @@
       "!node_modules/utp-native/binding.cc",
       "!node_modules/utp-native/binding.gyp",
       "!node_modules/utp-native/example.js",
-      "!node_modules/youtube-dl-exec/scripts/**/*",
-      "!node_modules/removed-package/node_modules/**/*",
-      "!node_modules/removed-package/example.js",
-      "!node_modules/removed-package/install.js"
+      "!node_modules/youtube-dl-exec/scripts/**/*"
     ],
     "mac": {
       "category": "public.app-category.video"

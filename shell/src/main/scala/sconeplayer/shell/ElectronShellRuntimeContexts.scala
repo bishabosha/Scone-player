@@ -58,18 +58,6 @@ private[shell] object ElectronShellRuntimeContexts:
     final def setLocalMediaBaseUrl(value: Option[String]): Unit =
       state.localMediaBaseUrl = value
 
-    final def compatibilitySessions: Map[String, CompatibilitySession] =
-      state.compatibilitySessions
-
-    final def setCompatibilitySessions(value: Map[String, CompatibilitySession]): Unit =
-      state.compatibilitySessions = value
-
-    final def compatibilitySourceIndex: Map[String, String] =
-      state.compatibilitySourceIndex
-
-    final def setCompatibilitySourceIndex(value: Map[String, String]): Unit =
-      state.compatibilitySourceIndex = value
-
   private[shell] trait UsesPlayerState:
     this: RuntimeContext =>
 

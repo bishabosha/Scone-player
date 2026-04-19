@@ -55,11 +55,8 @@ final class ElectronShellRuntime(
   }
 
   export media.{
-    closeCompatibilitySessions,
-    closeCompatibilitySessionsFast,
     closeLocalMediaServer,
     closeLocalMediaServerFast,
-    compatibilityItem,
     localDirectItem,
     localSubtitleCandidate,
     resolveLocalPlayableItem
@@ -139,6 +136,5 @@ final class ElectronShellRuntime(
   private[shell] def fastQuitCleanup: IO[Unit] =
     updatePowerSaveBlocker(PlaybackPowerState(playing = false, paused = true)) *>
       disposeNativePlayer *>
-      closeCompatibilitySessionsFast *>
       closeLocalMediaServerFast *>
       destroyAllTorrentsFast

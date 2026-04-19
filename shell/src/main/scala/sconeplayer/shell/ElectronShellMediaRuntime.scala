@@ -10,17 +10,10 @@ object ElectronShellMediaRuntime:
   trait Support:
     def httpModule: js.Dynamic
     def fsModule: js.Dynamic
-    def fsPromises: js.Dynamic
-    def childProcessModule: js.Dynamic
-    def pathModule: js.Dynamic
-    def tmpDir: String
-    def ffmpegPath: Option[String]
 
     def promiseToIO[A](promise: js.Promise[A]): IO[A]
     def basename(value: String): String
-    def resolvePath(base: String, value: String): String
     def newUrl(value: String, base: Option[String] = None): js.Dynamic
-    def optString(dynamic: js.Dynamic, field: String): Option[String]
     def optDouble(dynamic: js.Dynamic, field: String): Option[Double]
     def nonBlank(value: String): Option[String]
     def directItem(
@@ -34,7 +27,6 @@ object ElectronShellMediaRuntime:
     ): SourceItem
     def encodeLocalMediaPath(value: String): String
     def decodeLocalMediaPath(pathname: String): Option[String]
-    def decodeCompatibilityRequest(pathname: String): Option[Either[String, (CompatibilitySession, String)]]
     def writeCorsHeaders(response: js.Dynamic): Unit
 
   trait Context:
@@ -45,14 +37,8 @@ object ElectronShellMediaRuntime:
     def setLocalMediaServer(value: Option[js.Dynamic]): Unit
     def localMediaBaseUrl: Option[String]
     def setLocalMediaBaseUrl(value: Option[String]): Unit
-    def compatibilitySessions: Map[String, CompatibilitySession]
-    def setCompatibilitySessions(value: Map[String, CompatibilitySession]): Unit
-    def compatibilitySourceIndex: Map[String, String]
-    def setCompatibilitySourceIndex(value: Map[String, String]): Unit
 
     def runDetached(label: String)(effect: IO[Unit]): Unit
-    def shellDebug(message: String): IO[Unit]
-    def errorText(error: Throwable): String
     def stat(value: String): IO[Option[js.Dynamic]]
     def isDirectory(entry: js.Dynamic): Boolean
     def serveRangedContent(
@@ -126,145 +112,6 @@ object ElectronShellMediaRuntime:
     def resolveLocalPlayableItem(value: String): IO[SourceItem] =
       localDirectItem(basename(value), value, "local")
 
-    def compatibilityItem(value: String): IO[SourceItem] =
-      ensureCompatibilitySession(value).flatMap { session =>
-        compatibilityPlaybackUrl(session.sessionId).map { playbackUrl =>
-          directItem(
-            name = basename(value),
-            playbackUrl = playbackUrl,
-            sourceType = "local-compat",
-            path = Some(value),
-            isHls = false
-          )
-        }
-      }
-
-    def compatibilityPlaybackUrl(sessionId: String): IO[String] =
-      ensureLocalMediaServer.map(baseUrl => s"$baseUrl/compat/$sessionId/compat.mp4")
-
-    def ensureCompatibilitySession(sourcePath: String): IO[CompatibilitySession] =
-      IO(compatibilitySourceIndex.get(sourcePath).flatMap(compatibilitySessions.get)).flatMap {
-        case Some(session) => IO.pure(session)
-        case None => createCompatibilitySession(sourcePath)
-      }
-
-    def createCompatibilitySession(sourcePath: String): IO[CompatibilitySession] =
-      ffmpegPath match
-        case None =>
-          IO.raiseError(new RuntimeException("removed-package is unavailable, so unsupported audio cannot be transcoded."))
-        case Some(binaryPath) =>
-          for
-            sessionId <- IO(RandomUUID())
-            tempDir <- mkTempDir("scone-compat-")
-            outputPath = resolvePath(tempDir, "compat.mp4")
-            session <- spawnCompatibilitySession(sessionId, sourcePath, tempDir, outputPath, binaryPath)
-            _ <- awaitCompatibilityOutput(session)
-            _ <- IO {
-              setCompatibilitySessions(compatibilitySessions.updated(sessionId, session))
-              setCompatibilitySourceIndex(compatibilitySourceIndex.updated(sourcePath, sessionId))
-            }
-          yield session
-
-    def mkTempDir(prefix: String): IO[String] =
-      promiseToIO(
-        fsPromises
-          .mkdtemp(pathModule.join(tmpDir, prefix).asInstanceOf[String])
-          .asInstanceOf[js.Promise[String]]
-      )
-
-    def spawnCompatibilitySession(
-        sessionId: String,
-        sourcePath: String,
-        tempDir: String,
-        outputPath: String,
-        binaryPath: String
-    ): IO[CompatibilitySession] =
-      IO {
-        val stderr = new StringBuilder
-        val child = childProcessModule.spawn(
-          binaryPath,
-          js.Array(
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-y",
-            "-i",
-            sourcePath,
-            "-map",
-            "0:v:0",
-            "-map",
-            "0:a:0?",
-            "-c:v",
-            "copy",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "192k",
-            "-sn",
-            "-dn",
-            "-movflags",
-            "+faststart",
-            outputPath
-          ),
-          js.Dynamic.literal(stdio = js.Array("ignore", "ignore", "pipe"))
-        )
-
-        child.stderr.on(
-          "data",
-          js.Any
-            .fromFunction1((chunk: js.Any) =>
-              if stderr.length < 4000 then stderr.append(chunk.toString)
-            )
-            .asInstanceOf[js.Function1[js.Any, Unit]]
-        )
-
-        CompatibilitySession(
-          sessionId = sessionId,
-          sourcePath = sourcePath,
-          tempDir = tempDir,
-          outputPath = outputPath,
-          process = child,
-          stderr = stderr
-        )
-      }
-
-    def awaitCompatibilityExit(session: CompatibilitySession): IO[Int] =
-      IO.async_[Int] { callback =>
-        val process = session.process
-        val closeListener =
-          js.Any
-            .fromFunction2((code: js.Any, _: js.Any) =>
-              val exitCode =
-                if js.isUndefined(code) || code == null then 0
-                else code.toString.toIntOption.getOrElse(0)
-              callback(Right(exitCode))
-            )
-            .asInstanceOf[js.Function2[js.Any, js.Any, Unit]]
-        val errorListener =
-          js.Any
-            .fromFunction1((error: js.Any) => callback(Left(js.JavaScriptException(error))))
-            .asInstanceOf[js.Function1[js.Any, Unit]]
-
-        process.once("close", closeListener)
-        process.once("error", errorListener)
-      }
-
-    def awaitCompatibilityOutput(session: CompatibilitySession): IO[Unit] =
-      awaitCompatibilityExit(session).flatMap { exitCode =>
-        if exitCode != 0 then
-          IO.raiseError(
-            new RuntimeException(
-              nonBlank(session.stderr.toString.trim).getOrElse(s"Compatibility transcode exited with code $exitCode.")
-            )
-          )
-        else
-          stat(session.outputPath).flatMap {
-            case Some(_) => IO.unit
-            case None =>
-              IO.raiseError(new RuntimeException("Compatibility transcode finished without producing compat.mp4."))
-          }
-      }
-
     def serveLocalMediaRequest(request: js.Dynamic, response: js.Dynamic): Unit =
       writeCorsHeaders(response)
       if request.method.toString == "OPTIONS" then
@@ -272,27 +119,15 @@ object ElectronShellMediaRuntime:
         response.end()
       else
         val url = newUrl(request.url.toString, Some("http://127.0.0.1"))
-        decodeCompatibilityRequest(url.pathname.toString)
-          .orElse(decodeLocalMediaPath(url.pathname.toString).map(localPath => Left(localPath)))
-          match
-            case None =>
-              response.writeHead(404)
-              response.end("Not found")
-            case Some(Left(localPath)) =>
-              runDetached(s"serve local file: ${basename(localPath)}")(serveLocalFile(localPath, request, response))
-            case Some(Right((session, relativePath))) =>
-              runDetached(s"serve compatibility file: $relativePath")(serveCompatibilityFile(session, relativePath, request, response))
+        decodeLocalMediaPath(url.pathname.toString) match
+          case None =>
+            response.writeHead(404)
+            response.end("Not found")
+          case Some(localPath) =>
+            runDetached(s"serve local file: ${basename(localPath)}")(serveLocalFile(localPath, request, response))
 
     def serveLocalFile(localPath: String, request: js.Dynamic, response: js.Dynamic): IO[Unit] =
       serveFilesystemPath(localPath, request, response, directoryMessage = "Directories are not supported")
-
-    def serveCompatibilityFile(
-        session: CompatibilitySession,
-        relativePath: String,
-        request: js.Dynamic,
-        response: js.Dynamic
-    ): IO[Unit] =
-      serveFilesystemPath(resolvePath(session.tempDir, relativePath), request, response, directoryMessage = "Compatibility stream directories are not supported")
 
     def serveFilesystemPath(
         filePath: String,
@@ -343,46 +178,4 @@ object ElectronShellMediaRuntime:
       closeServerNoWait(localMediaServer) *> IO {
         setLocalMediaServer(None)
         setLocalMediaBaseUrl(None)
-      }
-
-    def closeCompatibilitySessions: IO[Unit] =
-      IO(compatibilitySessions.values.toList).flatMap(_.traverse_(destroyCompatibilitySession)) *> IO {
-        setCompatibilitySessions(Map.empty)
-        setCompatibilitySourceIndex(Map.empty)
-      }
-
-    def closeCompatibilitySessionsFast: IO[Unit] =
-      IO {
-        val activeSessions = compatibilitySessions.values.toList
-        setCompatibilitySessions(Map.empty)
-        setCompatibilitySourceIndex(Map.empty)
-        activeSessions
-      }.flatMap(_.traverse_(destroyCompatibilitySessionFast))
-
-    def destroyCompatibilitySession(session: CompatibilitySession): IO[Unit] =
-      IO {
-        val kill = session.process.selectDynamic("kill")
-        if !js.isUndefined(kill) && kill != null then
-          try kill.call(session.process, "SIGKILL")
-          catch case _: Throwable => ()
-      } *> promiseToIO(
-        fsPromises
-          .rm(session.tempDir, js.Dynamic.literal(recursive = true, force = true))
-          .asInstanceOf[js.Promise[js.Any]]
-      ).handleErrorWith(error => shellDebug(s"compatibility cleanup failed for ${session.sessionId}: ${errorText(error)}")).void
-
-    def destroyCompatibilitySessionFast(session: CompatibilitySession): IO[Unit] =
-      IO {
-        val kill = session.process.selectDynamic("kill")
-        if !js.isUndefined(kill) && kill != null then
-          try kill.call(session.process, "SIGKILL")
-          catch case _: Throwable => ()
-      } *> IO {
-        runDetached(s"compatibility cleanup ${session.sessionId}")(
-          promiseToIO(
-            fsPromises
-              .rm(session.tempDir, js.Dynamic.literal(recursive = true, force = true))
-              .asInstanceOf[js.Promise[js.Any]]
-          ).handleErrorWith(error => shellDebug(s"compatibility cleanup failed for ${session.sessionId}: ${errorText(error)}")).void
-        )
       }

@@ -15,8 +15,6 @@ final class ElectronShellState private (
   var mainWindow: Option[js.Dynamic] = None
   var localMediaServer: Option[js.Dynamic] = None
   var localMediaBaseUrl: Option[String] = None
-  var compatibilitySessions: Map[String, CompatibilitySession] = Map.empty
-  var compatibilitySourceIndex: Map[String, String] = Map.empty
   var attachedWindow: Option[js.Dynamic] = None
   var attachedPlayerPluginId: Option[String] = None
   var attachedListeners: List[() => Unit] = Nil

@@ -36,10 +36,6 @@ object FFProbeStatic extends js.Object:
   val path: js.UndefOr[String] = js.native
 
 @js.native
-@JSImport("removed-package", JSImport.Default)
-object FFmpegStatic extends js.Any
-
-@js.native
 @JSImport("mime-types", JSImport.Namespace)
 object MimeModule extends js.Object:
   def lookup(name: String): js.Any = js.native
@@ -91,13 +87,4 @@ final case class TorrentSession(
     var availableRangesFileIndex: Int,
     var pendingStatusRefresh: Option[(String, String, Long)],
     var statusRefreshWorkerScheduled: Boolean
-)
-
-final case class CompatibilitySession(
-    sessionId: String,
-    sourcePath: String,
-    tempDir: String,
-    outputPath: String,
-    process: js.Dynamic,
-    stderr: StringBuilder
 )

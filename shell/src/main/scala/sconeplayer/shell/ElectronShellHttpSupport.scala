@@ -31,23 +31,6 @@ object ElectronShellHttpSupport:
         else decoded
       }
 
-  def decodeCompatibilityRequest(
-      pathname: String,
-      compatibilitySessions: Map[String, CompatibilitySession]
-  ): Option[Either[String, (CompatibilitySession, String)]] =
-    val segments = pathname.split("/").toList.filter(_.nonEmpty)
-    segments match
-      case "compat" :: sessionId :: fileSegments if fileSegments.nonEmpty =>
-        compatibilitySessions.get(sessionId).flatMap { session =>
-          val relativePath = fileSegments.map(decodeUrlPathSegment).mkString("/")
-          sanitizeRelativePath(relativePath).map(path => Right((session, path)))
-        }
-      case _ => None
-
-  def sanitizeRelativePath(value: String): Option[String] =
-    val segments = value.split("/").toList
-    Option.when(segments.nonEmpty && segments.forall(segment => segment.nonEmpty && segment != "." && segment != ".."))(value)
-
   def writeCorsHeaders(response: js.Dynamic): Unit =
     response.setHeader("Access-Control-Allow-Origin", "*")
     response.setHeader("Access-Control-Allow-Headers", "*")
