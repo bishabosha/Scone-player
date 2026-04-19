@@ -12,6 +12,14 @@ The host app is intentionally playback-backend-agnostic: native playback lives b
 - Streaming playback from magnet links
 - Streaming playback from `.torrent` files
 
+## Screenshots
+
+<img src="docs/screenshots/torrent-opening.png" alt="Scone opening a Big Buck Bunny torrent and showing download progress in the queue" width="900" />
+
+<img src="docs/screenshots/torrent-playback-controls.png" alt="Scone streaming Big Buck Bunny with the playback controls visible" width="900" />
+
+Screenshots above use the Big Buck Bunny magnet listed on [WebTorrent's free torrents page](https://webtorrent.io/free-torrents).
+
 ## Prerequisites
 
 - Node.js and npm
