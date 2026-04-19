@@ -12,10 +12,16 @@ private object FsModule extends js.Object:
   def existsSync(path: String): Boolean = js.native
   def readdirSync(path: String, options: js.Object): js.Array[NodeDirEntry] = js.native
   def readFileSync(path: String, encoding: String): String = js.native
+  def statSync(path: String): NodeStat = js.native
 
 @js.native
 private trait NodeDirEntry extends js.Object:
   val name: String = js.native
+  def isDirectory(): Boolean = js.native
+  def isSymbolicLink(): Boolean = js.native
+
+@js.native
+private trait NodeStat extends js.Object:
   def isDirectory(): Boolean = js.native
 
 @js.native
@@ -90,7 +96,15 @@ object PlayerPluginLoader:
       FsModule
         .readdirSync(root, readdirOptions)
         .toList
-        .filter(_.isDirectory())
+        .filter(entry =>
+          entry.isDirectory() || (
+            entry.isSymbolicLink() && {
+              val pluginPath = PathModule.join(root, entry.name)
+              try FsModule.statSync(pluginPath).isDirectory()
+              catch case _: Throwable => false
+            }
+          )
+        )
         .map(entry => PathModule.join(root, entry.name))
 
   private def readPluginManifest(pluginDir: String): Option[PlayerPluginManifest] =

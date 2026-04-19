@@ -12,6 +12,7 @@ build/
 electron/native/build/
 electron/native/build-support/
 electron/generated/
+player-plugins/backend
 player-plugins/*/generated/
 player-plugins/*/native/build-support/
 player-plugins/*/runtime/
