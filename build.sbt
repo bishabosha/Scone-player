@@ -9,6 +9,7 @@ lazy val publishPluginApiLocal = taskKey[Unit]("Publish the plugin API locally f
 ThisBuild / organization := "io.github.bishabosha"
 ThisBuild / version := "0.1.0-SNAPSHOT"
 ThisBuild / scalaVersion := "3.8.2"
+ThisBuild / licenses := Seq("Apache-2.0" -> url("https://www.apache.org/licenses/LICENSE-2.0.txt"))
 
 val rootDir = file(".")
 
