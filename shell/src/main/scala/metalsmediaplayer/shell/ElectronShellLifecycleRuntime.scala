@@ -360,8 +360,12 @@ object ElectronShellLifecycleRuntime:
       )
       handle1[Double]("player:set-volume")(volume => playerCommand(nativePlayerSetVolume(volume), identity))
       handle1[Boolean]("player:set-muted")(muted => playerCommand(nativePlayerSetMuted(muted), identity))
-      handle1[String]("player:select-audio")(trackId => playerCommand(nativePlayerSelectAudio(trackId), identity))
-      handle1[String]("player:select-subtitle")(trackId => playerCommand(nativePlayerSelectSubtitle(trackId), identity))
+      handle1[String]("player:select-audio")(trackId =>
+        playerCommand(nativePlayerSelectAudio(trackId), ElectronShellPlaybackSupport.overrideSelectedAudioTrack(_, trackId))
+      )
+      handle1[String]("player:select-subtitle")(trackId =>
+        playerCommand(nativePlayerSelectSubtitle(trackId), ElectronShellPlaybackSupport.overrideSelectedSubtitleTrack(_, trackId))
+      )
       handle1[String]("player:add-subtitle")(raw => playerCommand(nativePlayerAddSubtitle(raw), identity))
       handle1[Boolean]("player:snapshot")(includeTracks => nativePlayerSnapshot(includeTracks).map(JsonSupport.toJson))
       handle0("window:toggle-fullscreen")(toggleWindowFullscreen *> pushPlaybackSnapshot(includeTracks = true).as("true"))

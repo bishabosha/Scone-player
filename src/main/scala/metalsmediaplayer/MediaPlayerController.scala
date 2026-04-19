@@ -31,6 +31,7 @@ private[metalsmediaplayer] final class MediaPlayerController(
   private val playbackPollWhilePlaying = 200.millis
   private val playbackPollWhileLoaded = 350.millis
   private val playbackPollWhileIdle = 1.second
+  private val trackSelectionRefreshDelay = 200.millis
   private val pendingSeekToleranceSeconds = 1.0d
   private val pendingSeekTimeoutMillis = 2000L
   private val smoothForwardIgnoreSeconds = 0.30d
@@ -293,6 +294,50 @@ private[metalsmediaplayer] final class MediaPlayerController(
         element.asInstanceOf[js.Dynamic].focus().asInstanceOf[Unit]
       }
     }.handleErrorWith(reportAsyncError("focus url modal input", _))
+
+  private def selectTrackInList(tracks: List[TrackInfo], trackId: String): List[TrackInfo] =
+    if tracks.exists(_.id == trackId) then
+      tracks.map(track => track.copy(selected = track.id == trackId))
+    else tracks
+
+  private def optimisticSubtitleSelection(trackId: String): IO[Unit] =
+    state.update { current =>
+      current.copy(
+        playback = current.playback.copy(
+          subtitleTracks = selectTrackInList(current.playback.subtitleTracks, trackId)
+        )
+      )
+    } *>
+      menuState.update { current =>
+        current.copy(
+          subtitleTracks = selectTrackInList(current.subtitleTracks, trackId)
+        )
+      }
+
+  private def optimisticAudioSelection(trackId: String): IO[Unit] =
+    state.update { current =>
+      current.copy(
+        playback = current.playback.copy(
+          audioTracks = selectTrackInList(current.playback.audioTracks, trackId)
+        )
+      )
+    } *>
+      menuState.update { current =>
+        current.copy(
+          audioTracks = selectTrackInList(current.audioTracks, trackId)
+        )
+      }
+
+  private def refreshPlaybackTracks: IO[Unit] =
+    ShellBridge.playerSnapshot(includeTracks = true)
+      .flatMap(snapshot => syncPlaybackSnapshot(snapshot, includeTracks = true).void)
+
+  private def schedulePlaybackTrackRefresh(label: String): IO[Unit] =
+    IO(
+      fireAndReport(label)(
+        IO.sleep(trackSelectionRefreshDelay) *> refreshPlaybackTracks
+      )
+    )
 
   private def hasEditableFocusNow: Boolean =
     Option(dom.document.activeElement).exists { element =>
@@ -720,10 +765,15 @@ private[metalsmediaplayer] final class MediaPlayerController(
   def selectSubtitle(trackId: String): IO[Unit] =
     logDebug(s"subtitle select requested: $trackId") *>
       closeMenus *>
-      ShellBridge.playerSelectSubtitle(trackId)
+      ShellBridge.playerSelectSubtitle(trackId) *>
+      optimisticSubtitleSelection(trackId) *>
+      schedulePlaybackTrackRefresh("subtitle track refresh")
 
   def selectAudio(trackId: String): IO[Unit] =
-    closeMenus *> ShellBridge.playerSelectAudio(trackId)
+    closeMenus *>
+      ShellBridge.playerSelectAudio(trackId) *>
+      optimisticAudioSelection(trackId) *>
+      schedulePlaybackTrackRefresh("audio track refresh")
 
   def attachSubtitleCandidate(candidate: SubtitleCandidate): IO[Unit] =
     state.get.flatMap { current =>

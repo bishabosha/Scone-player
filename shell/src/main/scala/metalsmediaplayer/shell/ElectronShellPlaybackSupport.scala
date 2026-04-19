@@ -3,6 +3,11 @@ package metalsmediaplayer.shell
 import metalsmediaplayer.shared.*
 
 object ElectronShellPlaybackSupport:
+  private def selectTrack(tracks: List[TrackInfo], trackId: String): List[TrackInfo] =
+    if tracks.exists(_.id == trackId) then
+      tracks.map(track => track.copy(selected = track.id == trackId))
+    else tracks
+
   def emptyPlaybackSnapshot: PlaybackSnapshot =
     PlaybackSnapshot(
       active = false,
@@ -19,6 +24,12 @@ object ElectronShellPlaybackSupport:
       audioTracks = Nil,
       subtitleTracks = List(TrackInfo("subtitle-off", "Subtitles Off", "subtitle", selected = true))
     )
+
+  def overrideSelectedAudioTrack(snapshot: PlaybackSnapshot, trackId: String): PlaybackSnapshot =
+    snapshot.copy(audioTracks = selectTrack(snapshot.audioTracks, trackId))
+
+  def overrideSelectedSubtitleTrack(snapshot: PlaybackSnapshot, trackId: String): PlaybackSnapshot =
+    snapshot.copy(subtitleTracks = selectTrack(snapshot.subtitleTracks, trackId))
 
   def normalizeHeaders(headers: Map[String, String]): Map[String, String] =
     headers.iterator.map { case (name, value) => name.toLowerCase -> value }.toMap
