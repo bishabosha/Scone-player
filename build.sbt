@@ -87,7 +87,7 @@ lazy val root = project
     ),
     scalaJSUseMainModuleInitializer := true,
     scalaJSLinkerConfig ~= { _.withModuleKind(ModuleKind.ESModule)
-      .withModuleSplitStyle(ModuleSplitStyle.SmallModulesFor(List("metalsmediaplayer")))
+      .withModuleSplitStyle(ModuleSplitStyle.SmallModulesFor(List("sconeplayer")))
     },
     Compile / fastLinkJS / scalaJSLinkerConfig ~= (_.withSourceMap(false)),
     prepareDev := {

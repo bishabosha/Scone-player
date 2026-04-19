@@ -41,9 +41,9 @@ The host no longer has direct Scala or native-code knowledge of backend internal
 Relevant files:
 
 - `electron/main.mjs`
-- `shell/src/main/scala/metalsmediaplayer/shell/ElectronShellPlayerPlugins.scala`
-- `shell/src/main/scala/metalsmediaplayer/shell/ElectronShellPlayerRuntime.scala`
-- `shell/src/main/scala/metalsmediaplayer/shell/ElectronShellLifecycleRuntime.scala`
+- `shell/src/main/scala/sconeplayer/shell/ElectronShellPlayerPlugins.scala`
+- `shell/src/main/scala/sconeplayer/shell/ElectronShellPlayerRuntime.scala`
+- `shell/src/main/scala/sconeplayer/shell/ElectronShellLifecycleRuntime.scala`
 
 ## What The External Backend Owns
 
