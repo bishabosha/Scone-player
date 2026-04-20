@@ -27,7 +27,6 @@ private trait NodeStat extends js.Object:
 @js.native
 @JSImport("node:path", JSImport.Namespace)
 private object PathModule extends js.Object:
-  val delimiter: String = js.native
   def basename(path: String): String = js.native
   def join(paths: String*): String = js.native
   def resolve(paths: String*): String = js.native
@@ -66,20 +65,7 @@ object PlayerPluginLoader:
   private def defined(value: js.Any): Boolean =
     !(js.isUndefined(value) || value == null)
 
-  private def stringValue(value: js.Any): Option[String] =
-    if !defined(value) then None
-    else if js.typeOf(value) == "string" then Some(value.asInstanceOf[String])
-    else None
-
-  private def unique(values: List[String]): List[String] =
-    values.filter(_.nonEmpty).distinct
-
   private def pluginRoots(context: PlayerPluginDiscoveryContext): List[String] =
-    val envRoots =
-      stringValue(context.process.selectDynamic("env").selectDynamic("MESA_PLAYER_PLUGIN_DIRS"))
-        .toList
-        .flatMap(_.split(PathModule.delimiter).toList.map(_.trim))
-
     val packagedRoot =
       if context.isPackaged then Some(PathModule.join(context.resourcesPath, "player-plugins"))
       else None
@@ -88,7 +74,7 @@ object PlayerPluginLoader:
       if context.isPackaged then None
       else Some(PathModule.join(context.appRoot, "player-plugins"))
 
-    unique(packagedRoot.toList ++ devRoot.toList ++ envRoots)
+    (packagedRoot.toList ++ devRoot.toList).distinct
 
   private def pluginDirectories(root: String): List[String] =
     if !FsModule.existsSync(root) then Nil
