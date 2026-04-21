@@ -5,9 +5,14 @@ import Foundation
 let fileManager = FileManager.default
 let root = URL(fileURLWithPath: fileManager.currentDirectoryPath)
 let publicDir = root.appendingPathComponent("public", isDirectory: true)
+let docsDir = root.appendingPathComponent("docs", isDirectory: true)
 let outputPng = publicDir.appendingPathComponent("icon.png")
+let outputReadmeWebp = docsDir.appendingPathComponent("icon-readme.webp")
+let appIconSize: CGFloat = 2048
+let readmeIconSize = 512
 
 try fileManager.createDirectory(at: publicDir, withIntermediateDirectories: true)
+try fileManager.createDirectory(at: docsDir, withIntermediateDirectories: true)
 
 func color(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat, _ alpha: CGFloat = 1.0) -> NSColor {
   NSColor(calibratedRed: red / 255.0, green: green / 255.0, blue: blue / 255.0, alpha: alpha)
@@ -499,7 +504,49 @@ func writePng(image: NSImage, to url: URL) throws {
   try png.write(to: url)
 }
 
-let master = drawIcon(size: 1024)
-try writePng(image: master, to: outputPng)
+func writeReadmeWebp(from sourceURL: URL, to outputURL: URL) throws {
+  let process = Process()
+  process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+  process.arguments = [
+    "cwebp",
+    "-resize",
+    "\(readmeIconSize)",
+    "\(readmeIconSize)",
+    "-q",
+    "85",
+    "-m",
+    "6",
+    sourceURL.path,
+    "-o",
+    outputURL.path
+  ]
 
-print("Generated icon assets in \(publicDir.path)")
+  let output = Pipe()
+  process.standardOutput = output
+  process.standardError = output
+
+  try process.run()
+  process.waitUntilExit()
+
+  let outputData = output.fileHandleForReading.readDataToEndOfFile()
+  let outputText = String(data: outputData, encoding: .utf8)?
+    .trimmingCharacters(in: .whitespacesAndNewlines)
+
+  if process.terminationStatus != 0 {
+    let details = outputText.map { "\n\n\($0)" } ?? ""
+    throw NSError(
+      domain: "generate_app_icon",
+      code: Int(process.terminationStatus),
+      userInfo: [
+        NSLocalizedDescriptionKey: "Failed to encode README WebP icon. Install cwebp and make sure it is on PATH.\(details)"
+      ]
+    )
+  }
+}
+
+let master = drawIcon(size: appIconSize)
+try writePng(image: master, to: outputPng)
+try writeReadmeWebp(from: outputPng, to: outputReadmeWebp)
+
+print("Generated app icon: \(outputPng.path)")
+print("Generated README icon: \(outputReadmeWebp.path)")

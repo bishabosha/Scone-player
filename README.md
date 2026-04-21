@@ -1,6 +1,6 @@
 # Scone
 
-<img src="public/icon.png" alt="Scone app icon" width="160" />
+<img src="docs/icon-readme.webp" alt="Scone app icon" width="160" />
 
 Scone is a media player built with [Scala.js](http://www.scala-js.org), [Calico](https://github.com/armanbilge/calico), [Electron](https://github.com/electron/electron), and [WebTorrent](https://github.com/webtorrent/webtorrent).
 
@@ -27,6 +27,7 @@ Screenshots above use the Big Buck Bunny magnet listed on [WebTorrent's free tor
 - Node.js and npm
 - JDK 17+ for building Scala.js code
 - [sbt](https://www.scala-sbt.org)
+- `cwebp` for regenerating icon assets
 
 ## Build And Run
 
@@ -66,7 +67,7 @@ Build a distributable package:
 npm run dist
 ```
 
-Regenerate the app icon:
+Regenerate the app and README icons:
 
 ```bash
 npm run icon:generate
