@@ -59,7 +59,7 @@ private[shell] final class ElectronShellRuntimeKernel(
     state.rendererReady.get.flatMap { ready =>
       IO {
         if ready then
-          state.mainWindow.foreach(_.webContents.send("app:event", JsonSupport.toJson(envelope)))
+          state.mainWindow.foreach(_.webContents.send(ShellIpcChannels.AppEvent.name, JsonSupport.toJson(envelope)))
       }
     }
 

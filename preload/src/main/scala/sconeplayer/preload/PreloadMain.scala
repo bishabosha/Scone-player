@@ -1,65 +1,96 @@
 package sconeplayer.preload
 
+import sconeplayer.shared.*
+
 import scala.scalajs.js
 
 object PreloadMain:
-  private val mediaShellBridge = js.Dynamic.literal(
-    rendererReady = js.Any.fromFunction0(() => ElectronModule.ipcRenderer.invoke("app:renderer-ready")),
-    consumePendingLaunches = js.Any.fromFunction0(() => ElectronModule.ipcRenderer.invoke("app:consume-pending-launches")),
-    openMediaDialog = js.Any.fromFunction0(() => ElectronModule.ipcRenderer.invoke("dialog:open-media")),
-    openSubtitleDialog = js.Any.fromFunction0(() => ElectronModule.ipcRenderer.invoke("dialog:open-subtitle")),
-    resolveInput = js.Any.fromFunction1((input: String) => ElectronModule.ipcRenderer.invoke("source:resolve-input", input)),
-    resolvePaths = js.Any.fromFunction1((paths: js.Array[String]) => ElectronModule.ipcRenderer.invoke("source:resolve-paths", paths)),
-    selectTorrentFile = js.Any.fromFunction2((sessionId: String, fileIndex: Int) =>
-      ElectronModule.ipcRenderer.invoke(
-        "torrent:select-file",
-        js.Dynamic.literal(sessionId = sessionId, fileIndex = fileIndex)
-      )),
-    closeTorrentSession = js.Any.fromFunction1((sessionId: String) =>
-      ElectronModule.ipcRenderer.invoke("torrent:close-session", sessionId)),
-    inspect = js.Any.fromFunction1((itemJson: String) => ElectronModule.ipcRenderer.invoke("media:inspect", itemJson)),
-    debugLogPath = js.Any.fromFunction0(() => ElectronModule.ipcRenderer.invoke("app:debug-log-path")),
-    debugUiEnabled = js.Any.fromFunction0(() => ElectronModule.ipcRenderer.invoke("app:debug-ui-enabled")),
-    appendDebugLog = js.Any.fromFunction1((text: String) => ElectronModule.ipcRenderer.invoke("app:append-debug-log", text)),
-    copyText = js.Any.fromFunction1((text: String) => ElectronModule.ipcRenderer.invoke("app:copy-text", text)),
-    setPlaybackState = js.Any.fromFunction1((payloadJson: String) =>
-      ElectronModule.ipcRenderer.invoke("playback:set-state", payloadJson)),
-    listPlayerPluginLoadErrors = js.Any.fromFunction0(() => ElectronModule.ipcRenderer.invoke("player:list-plugin-load-errors")),
-    listPlayerPlugins = js.Any.fromFunction0(() => ElectronModule.ipcRenderer.invoke("player:list-plugins")),
-    setActivePlayerPlugin = js.Any.fromFunction1((pluginId: String) =>
-      ElectronModule.ipcRenderer.invoke("player:set-active-plugin", pluginId)),
-    setPlayerVisible = js.Any.fromFunction1((visible: Boolean) =>
-      ElectronModule.ipcRenderer.invoke("player:set-visible", visible)),
-    preparePlayerItem = js.Any.fromFunction1((itemJson: String) =>
-      ElectronModule.ipcRenderer.invoke("player:prepare-item", itemJson)),
-    playerPlay = js.Any.fromFunction0(() => ElectronModule.ipcRenderer.invoke("player:play")),
-    playerPause = js.Any.fromFunction0(() => ElectronModule.ipcRenderer.invoke("player:pause")),
-    playerStop = js.Any.fromFunction0(() => ElectronModule.ipcRenderer.invoke("player:stop")),
-    playerSeekRelative = js.Any.fromFunction1((deltaSeconds: Double) =>
-      ElectronModule.ipcRenderer.invoke("player:seek-relative", deltaSeconds)),
-    playerSetTime = js.Any.fromFunction1((seconds: Double) =>
-      ElectronModule.ipcRenderer.invoke("player:set-time", seconds)),
-    playerSetVolume = js.Any.fromFunction1((volume: Double) =>
-      ElectronModule.ipcRenderer.invoke("player:set-volume", volume)),
-    playerSetMuted = js.Any.fromFunction1((muted: Boolean) =>
-      ElectronModule.ipcRenderer.invoke("player:set-muted", muted)),
-    playerSelectAudio = js.Any.fromFunction1((trackId: String) =>
-      ElectronModule.ipcRenderer.invoke("player:select-audio", trackId)),
-    playerSelectSubtitle = js.Any.fromFunction1((trackId: String) =>
-      ElectronModule.ipcRenderer.invoke("player:select-subtitle", trackId)),
-    playerAddSubtitle = js.Any.fromFunction1((candidateJson: String) =>
-      ElectronModule.ipcRenderer.invoke("player:add-subtitle", candidateJson)),
-    playerSnapshot = js.Any.fromFunction1((includeTracks: Boolean) =>
-      ElectronModule.ipcRenderer.invoke("player:snapshot", includeTracks)),
-    toggleFullscreen = js.Any.fromFunction0(() => ElectronModule.ipcRenderer.invoke("window:toggle-fullscreen")),
-    onEvent = js.Any.fromFunction1((callback: js.Function1[String, Unit]) =>
-      val handler = js.Any.fromFunction2((_: js.Any, payload: String) => callback(payload))
-        .asInstanceOf[js.Function2[js.Any, String, Unit]]
-      ElectronModule.ipcRenderer.on("app:event", handler)
-      js.Any.fromFunction0(() => ElectronModule.ipcRenderer.removeListener("app:event", handler))
-        .asInstanceOf[js.Function0[Unit]]
-    ).asInstanceOf[js.Function1[js.Function1[String, Unit], js.Function0[Unit]]]
-  )
+  private def createMediaShellBridge(
+      ipcRenderer: IpcRenderer
+  ): MediaShellBridge =
+    type IntoAny[A] = A => js.Any
+
+    def invoke0(channel: ShellIpcCall0[String]): js.Promise[String] =
+      ipcRenderer.invoke(channel.name).asInstanceOf[js.Promise[String]]
+
+    def invoke1[A](channel: ShellIpcCall1[A, String], arg: A)(
+        using into: IntoAny[A]
+    ): js.Promise[String] =
+      ipcRenderer
+        .invoke(channel.name, into(arg))
+        .asInstanceOf[js.Promise[String]]
+
+    def call0(channel: ShellIpcCall0[String]): js.Function0[js.Promise[String]] =
+      () => invoke0(channel)
+
+    def call1[A](channel: ShellIpcCall1[A, String])(
+        using into: IntoAny[A]
+    ): js.Function1[A, js.Promise[String]] =
+      arg => invoke1(channel, arg)
+
+    def onEvent(callback: js.Function1[String, Unit]): js.Function0[Unit] =
+      val handler: js.Function2[js.Any, String, Unit] =
+        (_, event) => callback(event)
+      ipcRenderer.on(ShellIpcChannels.AppEvent.name, handler)
+      val unsubscribe: js.Function0[Unit] =
+        () =>
+          ipcRenderer.removeListener(ShellIpcChannels.AppEvent.name, handler)
+          ()
+      unsubscribe
+
+    def selectTorrentFile: js.Function2[String, Int, js.Promise[String]] =
+      (sessionId, fileIndex) =>
+        invoke1(
+          ShellIpcChannels.SelectTorrentFile,
+          SelectTorrentFilePayload(sessionId, fileIndex)
+        )
+
+    def subscribe: js.Function1[js.Function1[String, Unit], js.Function0[Unit]] =
+      callback => onEvent(callback)
+
+    // contextBridge exposes own properties; Scala.js class methods live on the prototype.
+    JsNativeLiteral.checked[MediaShellBridge](
+      js.Dynamic.literal(
+        rendererReady = call0(ShellIpcChannels.RendererReady),
+        consumePendingLaunches = call0(ShellIpcChannels.ConsumePendingLaunches),
+        openMediaDialog = call0(ShellIpcChannels.OpenMediaDialog),
+        openSubtitleDialog = call0(ShellIpcChannels.OpenSubtitleDialog),
+        resolveInput = call1(ShellIpcChannels.ResolveInput),
+        resolvePaths = call1(ShellIpcChannels.ResolvePaths),
+        selectTorrentFile = selectTorrentFile,
+        closeTorrentSession = call1(ShellIpcChannels.CloseTorrentSession),
+        inspect = call1(ShellIpcChannels.InspectMedia),
+        debugLogPath = call0(ShellIpcChannels.DebugLogPath),
+        debugUiEnabled = call0(ShellIpcChannels.DebugUiEnabled),
+        appendDebugLog = call1(ShellIpcChannels.AppendDebugLog),
+        copyText = call1(ShellIpcChannels.CopyText),
+        setPlaybackState = call1(ShellIpcChannels.SetPlaybackState),
+        listPlayerPluginLoadErrors = call0(ShellIpcChannels.ListPlayerPluginLoadErrors),
+        listPlayerPlugins = call0(ShellIpcChannels.ListPlayerPlugins),
+        setActivePlayerPlugin = call1(ShellIpcChannels.SetActivePlayerPlugin),
+        setPlayerVisible = call1(ShellIpcChannels.SetPlayerVisible),
+        preparePlayerItem = call1(ShellIpcChannels.PreparePlayerItem),
+        playerPlay = call0(ShellIpcChannels.PlayerPlay),
+        playerPause = call0(ShellIpcChannels.PlayerPause),
+        playerStop = call0(ShellIpcChannels.PlayerStop),
+        playerSeekRelative = call1(ShellIpcChannels.PlayerSeekRelative),
+        playerSetTime = call1(ShellIpcChannels.PlayerSetTime),
+        playerSetVolume = call1(ShellIpcChannels.PlayerSetVolume),
+        playerSetMuted = call1(ShellIpcChannels.PlayerSetMuted),
+        playerSelectAudio = call1(ShellIpcChannels.PlayerSelectAudio),
+        playerSelectSubtitle = call1(ShellIpcChannels.PlayerSelectSubtitle),
+        playerAddSubtitle = call1(ShellIpcChannels.PlayerAddSubtitle),
+        playerSnapshot = call1(ShellIpcChannels.PlayerSnapshot),
+        toggleFullscreen = call0(ShellIpcChannels.ToggleFullscreen),
+        onEvent = subscribe
+      )
+    )
+
+  private val mediaShellBridge: MediaShellBridge =
+    createMediaShellBridge(ElectronModule.ipcRenderer)
 
   def main(args: Array[String]): Unit =
-    ElectronModule.contextBridge.exposeInMainWorld("mediaShell", mediaShellBridge)
+    ElectronModule.contextBridge.exposeInMainWorld(
+      "mediaShell",
+      mediaShellBridge
+    )

@@ -304,83 +304,83 @@ object ElectronShellLifecycleRuntime:
       )
 
     def registerIpcHandlers(): Unit =
-      handle0("app:renderer-ready")(rendererReady.set(true).as("true"))
-      handle0("app:consume-pending-launches")(
+      handle0(ShellIpcChannels.RendererReady)(rendererReady.set(true).as("true"))
+      handle0(ShellIpcChannels.ConsumePendingLaunches)(
         for
           queued <- pendingLaunchInputs.get
           _ <- pendingLaunchInputs.set(Nil)
           response <- resolveMany(queued)
         yield JsonSupport.toJson(response)
       )
-      handle0("dialog:open-media")(openMediaDialog.map(JsonSupport.toJson))
-      handle0("dialog:open-subtitle")(openSubtitleDialog.map(value => JsonSupport.toJson(value)))
-      handle1[String]("source:resolve-input")(value => resolveMany(List(value)).map(JsonSupport.toJson))
-      handle1[js.Array[String]]("source:resolve-paths")(values => resolveMany(values.toList).map(JsonSupport.toJson))
-      handle1[js.Dynamic]("torrent:select-file")(payload =>
+      handle0(ShellIpcChannels.OpenMediaDialog)(openMediaDialog.map(JsonSupport.toJson))
+      handle0(ShellIpcChannels.OpenSubtitleDialog)(openSubtitleDialog.map(value => JsonSupport.toJson(value)))
+      handle1(ShellIpcChannels.ResolveInput)(value => resolveMany(List(value)).map(JsonSupport.toJson))
+      handle1(ShellIpcChannels.ResolvePaths)(values => resolveMany(values.toList).map(JsonSupport.toJson))
+      handle1(ShellIpcChannels.SelectTorrentFile)(payload =>
         selectTorrentFile(
-          payload.selectDynamic("sessionId").asInstanceOf[String],
-          payload.selectDynamic("fileIndex").asInstanceOf[Int]
+          payload.sessionId,
+          payload.fileIndex
         ).map(value => JsonSupport.toJson(value))
       )
-      handle1[String]("torrent:close-session")(destroyTorrentSession(_).as("null"))
-      handle0("app:debug-log-path")(IO.pure(debugLogPath))
-      handle0("app:debug-ui-enabled")(IO.pure(debugUiEnabled.toString))
-      handle1[String]("app:append-debug-log")(appendDebugLog(_).as("true"))
-      handle1[String]("app:copy-text")(copyText(_).as("true"))
-      handle1[String]("media:inspect")(inspectMediaJson)
-      handle1[String]("playback:set-state")(raw =>
+      handle1(ShellIpcChannels.CloseTorrentSession)(destroyTorrentSession(_).as("null"))
+      handle0(ShellIpcChannels.DebugLogPath)(IO.pure(debugLogPath))
+      handle0(ShellIpcChannels.DebugUiEnabled)(IO.pure(debugUiEnabled.toString))
+      handle1(ShellIpcChannels.AppendDebugLog)(appendDebugLog(_).as("true"))
+      handle1(ShellIpcChannels.CopyText)(copyText(_).as("true"))
+      handle1(ShellIpcChannels.InspectMedia)(inspectMediaJson)
+      handle1(ShellIpcChannels.SetPlaybackState)(raw =>
         decodePlaybackPowerState(raw).flatMap(updatePowerSaveBlocker).as("true")
       )
-      handle0("player:list-plugin-load-errors")(listPlayerPluginLoadErrors.map(errors => JsonSupport.toJson(errors.toVector)))
-      handle0("player:list-plugins")(listPlayerPlugins.map(plugins => JsonSupport.toJson(plugins.toVector)))
-      handle1[String]("player:set-active-plugin")(pluginId => setActivePlayerPlugin(pluginId).as("true"))
-      handle1[Boolean]("player:set-visible")(visible =>
+      handle0(ShellIpcChannels.ListPlayerPluginLoadErrors)(listPlayerPluginLoadErrors.map(errors => JsonSupport.toJson(errors.toVector)))
+      handle0(ShellIpcChannels.ListPlayerPlugins)(listPlayerPlugins.map(plugins => JsonSupport.toJson(plugins.toVector)))
+      handle1(ShellIpcChannels.SetActivePlayerPlugin)(pluginId => setActivePlayerPlugin(pluginId).as("true"))
+      handle1(ShellIpcChannels.SetPlayerVisible)(visible =>
         if visible then setNativePlayerVisible(true) *> pushPlaybackSnapshot(includeTracks = true).as("true")
         else setNativePlayerVisible(false).as("true")
       )
-      handle1[String]("player:prepare-item")(raw => prepareNativeItem(raw).map(JsonSupport.toJson))
-      handle0("player:play")(
+      handle1(ShellIpcChannels.PreparePlayerItem)(raw => prepareNativeItem(raw).map(JsonSupport.toJson))
+      handle0(ShellIpcChannels.PlayerPlay)(
         playerCommand(
           nativePlayerPlay,
           snapshot => snapshot.copy(active = snapshot.loaded || snapshot.active, paused = false, ended = false)
         )
       )
-      handle0("player:pause")(
+      handle0(ShellIpcChannels.PlayerPause)(
         playerCommand(
           nativePlayerPause,
           snapshot => snapshot.copy(paused = true, active = snapshot.loaded || snapshot.active)
         )
       )
-      handle0("player:stop")(playerCommand(nativePlayerStop, identity))
-      handle1[Double]("player:seek-relative")(deltaSeconds =>
+      handle0(ShellIpcChannels.PlayerStop)(playerCommand(nativePlayerStop, identity))
+      handle1(ShellIpcChannels.PlayerSeekRelative)(deltaSeconds =>
         playerCommand(prioritizeCurrentTorrentRelativeSeek(deltaSeconds) *> nativePlayerSeekRelative(deltaSeconds), identity)
       )
-      handle1[Double]("player:set-time")(seconds =>
+      handle1(ShellIpcChannels.PlayerSetTime)(seconds =>
         playerCommand(prioritizeCurrentTorrentSeek(seconds) *> nativePlayerSetTime(seconds), identity)
       )
-      handle1[Double]("player:set-volume")(volume => playerCommand(nativePlayerSetVolume(volume), identity))
-      handle1[Boolean]("player:set-muted")(muted => playerCommand(nativePlayerSetMuted(muted), identity))
-      handle1[String]("player:select-audio")(trackId =>
+      handle1(ShellIpcChannels.PlayerSetVolume)(volume => playerCommand(nativePlayerSetVolume(volume), identity))
+      handle1(ShellIpcChannels.PlayerSetMuted)(muted => playerCommand(nativePlayerSetMuted(muted), identity))
+      handle1(ShellIpcChannels.PlayerSelectAudio)(trackId =>
         playerCommand(nativePlayerSelectAudio(trackId), ElectronShellPlaybackSupport.overrideSelectedAudioTrack(_, trackId))
       )
-      handle1[String]("player:select-subtitle")(trackId =>
+      handle1(ShellIpcChannels.PlayerSelectSubtitle)(trackId =>
         playerCommand(nativePlayerSelectSubtitle(trackId), ElectronShellPlaybackSupport.overrideSelectedSubtitleTrack(_, trackId))
       )
-      handle1[String]("player:add-subtitle")(raw => playerCommand(nativePlayerAddSubtitle(raw), identity))
-      handle1[Boolean]("player:snapshot")(includeTracks => nativePlayerSnapshot(includeTracks).map(JsonSupport.toJson))
-      handle0("window:toggle-fullscreen")(toggleWindowFullscreen *> pushPlaybackSnapshot(includeTracks = true).as("true"))
+      handle1(ShellIpcChannels.PlayerAddSubtitle)(raw => playerCommand(nativePlayerAddSubtitle(raw), identity))
+      handle1(ShellIpcChannels.PlayerSnapshot)(includeTracks => nativePlayerSnapshot(includeTracks).map(JsonSupport.toJson))
+      handle0(ShellIpcChannels.ToggleFullscreen)(toggleWindowFullscreen *> pushPlaybackSnapshot(includeTracks = true).as("true"))
 
-    def handle0(channel: String)(effect: => IO[String]): Unit =
+    def handle0(channel: ShellIpcCall0[String])(effect: => IO[String]): Unit =
       ipcMain.handle(
-        channel,
+        channel.name,
         js.Any
           .fromFunction1((_: js.Any) => dispatcher.unsafeToPromise(effect))
           .asInstanceOf[js.Function1[js.Any, js.Promise[String]]]
       )
 
-    def handle1[A](channel: String)(effect: A => IO[String]): Unit =
+    def handle1[A](channel: ShellIpcCall1[A, String])(effect: A => IO[String]): Unit =
       ipcMain.handle(
-        channel,
+        channel.name,
         js.Any
           .fromFunction2((_: js.Any, arg: A) => dispatcher.unsafeToPromise(effect(arg)))
           .asInstanceOf[js.Function2[js.Any, A, js.Promise[String]]]
