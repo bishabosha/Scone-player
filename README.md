@@ -2,29 +2,31 @@
 
 <img src="public/icon.png" alt="Scone app icon" width="160" />
 
-Scone is a desktop media player built with Electron and Scala.js.
+Scone is a media player built with [Scala.js](http://www.scala-js.org), [Calico](https://github.com/armanbilge/calico), [Electron](https://github.com/electron/electron), and [WebTorrent](https://github.com/webtorrent/webtorrent).
 
-The host app is intentionally playback-backend-agnostic: native playback lives behind an optional plugin boundary, and external player plugins evolve independently.
+It features a plugin system for backend playback, see [bishabosha/Scone-plugin-VLC](https://github.com/bishabosha/Scone-plugin-VLC) (based on [Scala Native](https://scala-native.org/en/latest/)).
 
 ## Features
 
 - Local file playback
-- Streaming playback from magnet links
-- Streaming playback from `.torrent` files
+- Streaming torrent playback from 🧲 magnet links or `.torrent` files
+- Queue multiple files and switch between them
+- Audio track and subtitle
 
 ## Screenshots
 
-<img src="docs/screenshots/torrent-opening.png" alt="Scone opening a Big Buck Bunny torrent and showing download progress in the queue" width="900" />
+<img src="docs/screenshots/torrent-playback-controls.png" alt="Scone streaming Big Buck Bunny with the playback controls visible" width="600" />
 
-<img src="docs/screenshots/torrent-playback-controls.png" alt="Scone streaming Big Buck Bunny with the playback controls visible" width="900" />
+<img src="docs/screenshots/torrent-opening.png" alt="Scone opening a Big Buck Bunny torrent and showing download progress in the queue" width="600" />
+
 
 Screenshots above use the Big Buck Bunny magnet listed on [WebTorrent's free torrents page](https://webtorrent.io/free-torrents).
 
 ## Prerequisites
 
 - Node.js and npm
-- A recent JDK for Scala 3 / sbt
-- `sbt`
+- JDK 17+ for building Scala.js code
+- [sbt](https://www.scala-sbt.org)
 
 ## Build And Run
 
@@ -79,22 +81,22 @@ Scone does not bundle a playback backend inside the host app. Instead, it discov
 When running `npm run dev`, Scone discovers plugins from:
 
 ```text
-./player-plugins/<plugin-id>/
+player-plugins/<plugin-id>/
 ```
 
 Each plugin must live in its own direct child directory under `player-plugins`.
 
-If you are building a plugin in a separate repo, the typical flow is:
+If you are building a plugin in a separate repo, (e.g. [bishabosha/Scone-plugin-VLC](https://github.com/bishabosha/Scone-plugin-VLC)) the typical flow is:
 
 1. build the plugin in its own repo
-2. copy or symlink the built plugin directory into `./player-plugins/<plugin-id>`
+2. copy or symlink the built plugin directory into `player-plugins/<plugin-id>`
 3. start Scone with `npm run dev`
 
-Scone does not build external plugins for you. The host only discovers what is already present on disk when Electron starts.
+The build does not build external plugins for you. The host app only discovers what is already present when Electron launches.
 
 ### Packaged App
 
-In packaged builds, Scone discovers plugins from the app resources directory instead of from `app.asar`.
+In packaged builds, Scone discovers plugins from the app's resources directory.
 
 On macOS that means:
 
@@ -121,34 +123,30 @@ A typical shape looks like this:
 <plugin-id>/
   plugin.json
   generated/
-    dev/
-      main.js
-    prod/
-      main.js
+    main.js
   native/
   runtime/
 ```
 
 The exact extra folders are plugin-specific. The host only cares about the manifest and the selected JavaScript entrypoint.
 
-Example manifest shape:
+Example `plugin.json` shape:
 
 ```json
 {
   "id": "example-player",
   "name": "Example Player",
-  "kind": "player",
-  "main": {
-    "dev": "./generated/dev/main.js",
-    "prod": "./generated/prod/main.js"
-  }
+  "kind": "native",
+  "bundled": true,
+  "main": "generated/main.js",
 }
 ```
 
 `main` can be either:
 
 - a single string entrypoint
-- or an object with separate `dev` and `prod` entrypoints
+- or an object with separate `dev` and `prod` entrypoints,
+  Scone will pick either based on the launch mode.
 
 ## Shared Plugin API
 
@@ -167,9 +165,9 @@ If an external plugin repo depends on the shared API through local Ivy, publish 
 npm run plugin-api:publish-local
 ```
 
-## How Scone Is Implemented
+## App Architecture
 
-Scone uses Scala.js for nearly all application logic, not just the renderer.
+Scone uses [Scala.js](http://www.scala-js.org) as the primary programming language.
 
 ### Renderer
 
@@ -177,11 +175,11 @@ The renderer lives in [`src/main/scala/sconeplayer`](src/main/scala/sconeplayer)
 
 It is built with:
 
-- Cats Effect
-- FS2
-- Calico
+- [Cats Effect](https://github.com/typelevel/cats-effect)
+- [FS2](https://github.com/typelevel/fs2)
+- [Calico](https://github.com/armanbilge/calico)
 
-The main renderer app is [`src/main/scala/sconeplayer/MediaPlayerApp.scala`](src/main/scala/sconeplayer/MediaPlayerApp.scala), which drives the UI from streaming state rather than from ad hoc mutable DOM code.
+The main renderer app is [`src/main/scala/sconeplayer/MediaPlayerApp.scala`](src/main/scala/sconeplayer/MediaPlayerApp.scala). It uses functional reactive programming to drive UI changes via streaming of state changes.
 
 ### Electron Shell
 

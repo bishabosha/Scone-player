@@ -156,6 +156,21 @@ object PlayerPluginLoader:
               }
             }
 
+  /** result sent out to Electron main */
+  trait PlayerPluginDiscoveryResult extends js.Object:
+    val plugins: js.Array[DiscoveredPlayerPluginBridge]
+    val loadErrors: js.Array[String]
+
+  @js.native
+  trait PlayerPluginDiscoveryContext extends js.Object:
+    val app: js.Any = js.native
+    val appRoot: String = js.native
+    val importModule: js.Function1[String, js.Promise[PlayerPluginModule]] = js.native
+    val isPackaged: Boolean = js.native
+    val process: js.Dynamic = js.native
+    val require: js.Function1[String, js.Any] = js.native
+    val resourcesPath: String = js.native
+
   @JSExportTopLevel("discoverPlayerPlugins")
   def discoverPlayerPlugins(context: PlayerPluginDiscoveryContext): js.Promise[PlayerPluginDiscoveryResult] =
     val plugins = js.Array[DiscoveredPlayerPluginBridge]()
