@@ -6,7 +6,7 @@ import sconeplayer.shared.TorrentStatus
 import sconeplayer.shared.DiscoveredPlayerPluginBridge
 
 import scala.scalajs.js
-import scala.scalajs.js.annotation.JSImport
+import scala.scalajs.js.annotation.{JSImport, JSName}
 
 @js.native
 @JSImport("electron", JSImport.Namespace)
@@ -21,9 +21,56 @@ object ElectronModule extends js.Object:
 
 @js.native
 @JSImport("webtorrent", JSImport.Default)
-class WebTorrent(options: js.UndefOr[js.Any] = js.undefined) extends js.Object:
-  def add(torrentId: js.Any): js.Dynamic = js.native
+class WebTorrent(options: js.UndefOr[WebTorrentOptions] = js.undefined) extends js.Object:
+  def add(torrentId: String): WebTorrentTorrent = js.native
   def destroy(callback: js.Function0[Unit]): Unit = js.native
+
+final class WebTorrentOptions(
+    val dht: Boolean,
+    val tracker: Boolean,
+    val utp: Boolean,
+    val maxConns: Int
+) extends js.Object
+
+@js.native
+trait WebTorrentTorrent extends js.Object:
+  val files: js.Array[WebTorrentFile] = js.native
+  val bitfield: WebTorrentBitfield = js.native
+  val name: String = js.native
+  val pieceLength: Double = js.native
+  val lastPieceLength: Double = js.native
+  val pieces: js.Array[js.Any] = js.native
+  val progress: Double = js.native
+  val downloadSpeed: Double = js.native
+  val uploadSpeed: Double = js.native
+  val numPeers: Int = js.native
+  val infoHash: String = js.native
+  def critical(start: Int, end: Int): Unit = js.native
+  def destroy(callback: js.Function0[Unit]): Unit = js.native
+  def on(event: String, listener: js.Function0[Unit]): Unit = js.native
+  def on(event: String, listener: js.Function1[js.Any, Unit]): Unit = js.native
+
+@js.native
+trait WebTorrentFile extends js.Object:
+  val name: String = js.native
+  val length: Double = js.native
+  val downloaded: Double = js.native
+  val offset: Double = js.native
+  @JSName("_startPiece")
+  val startPiece: Int = js.native
+  @JSName("_endPiece")
+  val endPiece: Int = js.native
+  def select(priority: Int): Unit = js.native
+  def deselect(): Unit = js.native
+  def createReadStream(options: NodeReadStreamOptions): NodeReadableStream = js.native
+
+@js.native
+trait WebTorrentBitfield extends js.Object:
+  def get(pieceIndex: Int): Boolean = js.native
+
+@js.native
+trait WebTorrentEventError extends js.Object:
+  val message: String = js.native
 
 @js.native
 @JSImport("youtube-dl-exec", JSImport.Default)
@@ -163,7 +210,7 @@ object UrlModule extends NodeUrlFacade
 
 final case class TorrentSession(
     sessionId: String,
-    torrent: js.Dynamic,
+    torrent: WebTorrentTorrent,
     var server: Option[NodeHttpServer],
     var baseUrl: Option[String],
     var activeFileIndex: Int,

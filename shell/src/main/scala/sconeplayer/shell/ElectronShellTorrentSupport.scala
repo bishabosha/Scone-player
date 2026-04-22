@@ -5,12 +5,22 @@ import sconeplayer.shared.*
 import scala.scalajs.js
 
 object ElectronShellTorrentSupport:
-  import ElectronShellSupport.{clamp01, optDouble, optInt, optString}
+  private def clamp01(value: Double): Double =
+    value.max(0d).min(1d)
 
-  def torrentFiles(session: TorrentSession): js.Array[js.Dynamic] =
-    session.torrent.selectDynamic("files").asInstanceOf[js.Array[js.Dynamic]]
+  private def defined(value: js.Any): Boolean =
+    !js.isUndefined(value) && value != null
 
-  def torrentFile(session: TorrentSession, fileIndex: Int): Option[js.Dynamic] =
+  private def optString(value: String): Option[String] =
+    Option.when(defined(value.asInstanceOf[js.Any]))(value)
+
+  private def doubleOrZero(value: Double): Double =
+    if value.isNaN then 0d else value
+
+  def torrentFiles(session: TorrentSession): js.Array[WebTorrentFile] =
+    session.torrent.files
+
+  def torrentFile(session: TorrentSession, fileIndex: Int): Option[WebTorrentFile] =
     val files = torrentFiles(session)
     Option.when(fileIndex >= 0 && fileIndex < files.length)(files(fileIndex))
 
@@ -30,11 +40,11 @@ object ElectronShellTorrentSupport:
       session.status = session.status.copy(currentFileName = Some(item.name), availableRanges = Nil)
     }
 
-  def torrentCurrentFileProgress(session: TorrentSession, currentFile: Option[js.Dynamic]): Double =
+  def torrentCurrentFileProgress(session: TorrentSession, currentFile: Option[WebTorrentFile]): Double =
     currentFile.fold(0d) { file =>
-      val downloaded = optDouble(file, "downloaded").getOrElse(0d)
-      val length = optDouble(file, "length").getOrElse(0d)
-      if length > 0 then downloaded / length else optDouble(session.torrent, "progress").getOrElse(0d)
+      val length = file.length
+      if length > 0 then doubleOrZero(file.downloaded) / length
+      else doubleOrZero(session.torrent.progress)
     }
 
   def shouldRefreshTorrentStatus(
@@ -55,8 +65,8 @@ object ElectronShellTorrentSupport:
       duration: Double
   ): Unit =
     torrentFile(session, fileIndex).foreach { file =>
-      val startPiece = file.selectDynamic("_startPiece").asInstanceOf[Int]
-      val endPiece = file.selectDynamic("_endPiece").asInstanceOf[Int]
+      val startPiece = file.startPiece
+      val endPiece = file.endPiece
 
       if endPiece >= startPiece then
         session.activeFileIndex = fileIndex
@@ -66,34 +76,29 @@ object ElectronShellTorrentSupport:
         val criticalStart = math.max(startPiece, targetPiece - 6)
         val criticalEnd = math.min(endPiece, targetPiece + 24)
 
-        val select = file.selectDynamic("select")
-        if !js.isUndefined(select) && select != null then select.call(file, 80)
-
-        val critical = session.torrent.selectDynamic("critical")
-        if !js.isUndefined(critical) && critical != null then critical.call(session.torrent, criticalStart, criticalEnd)
+        file.select(80)
+        session.torrent.critical(criticalStart, criticalEnd)
     }
 
   def prioritizeTorrentFile(session: TorrentSession, fileIndex: Int): Unit =
     val files = torrentFiles(session)
     files.zipWithIndex.foreach { case (file, index) =>
-      val deselect = file.selectDynamic("deselect")
-      if index != fileIndex && !js.isUndefined(deselect) && deselect != null then
-        deselect.call(file)
+      if index != fileIndex then file.deselect()
     }
 
     torrentFile(session, fileIndex).foreach { file =>
-      val select = file.selectDynamic("select")
-      if !js.isUndefined(select) && select != null then select.call(file, 50)
+      file.select(50)
     }
 
-  def torrentBitfieldHas(bitfield: js.Dynamic, pieceIndex: Int): Boolean =
-    val get = bitfield.selectDynamic("get")
-    !js.isUndefined(get) && get != null && get.call(bitfield, pieceIndex).asInstanceOf[Boolean]
+  def torrentBitfieldHas(bitfield: WebTorrentBitfield, pieceIndex: Int): Boolean =
+    bitfield.get(pieceIndex)
 
-  def torrentPieceLength(torrent: js.Dynamic, pieceIndex: Int): Double =
-    val defaultPieceLength = optDouble(torrent, "pieceLength").getOrElse(0d)
-    val lastPieceLength = optDouble(torrent, "lastPieceLength").getOrElse(defaultPieceLength)
-    val pieceCount = torrent.selectDynamic("pieces").asInstanceOf[js.Array[js.Dynamic]].length
+  def torrentPieceLength(torrent: WebTorrentTorrent, pieceIndex: Int): Double =
+    val defaultPieceLength = doubleOrZero(torrent.pieceLength)
+    val lastPieceLength =
+      if torrent.lastPieceLength.isNaN then defaultPieceLength else torrent.lastPieceLength
+    val pieceCount =
+      if defined(torrent.pieces.asInstanceOf[js.Any]) then torrent.pieces.length else 0
     if pieceIndex == pieceCount - 1 then lastPieceLength else defaultPieceLength
 
   def mergeProgressSpan(
@@ -121,7 +126,7 @@ object ElectronShellTorrentSupport:
       session: TorrentSession,
       phase: String,
       message: String,
-      currentFile: Option[js.Dynamic],
+      currentFile: Option[WebTorrentFile],
       currentFileProgress: Double,
       availableRanges: List[ProgressSpan]
   ): Unit =
@@ -129,15 +134,15 @@ object ElectronShellTorrentSupport:
       phase = phase,
       message = message,
       sessionId = session.sessionId,
-      name = optString(session.torrent, "name"),
-      currentFileName = currentFile.map(_.selectDynamic("name").toString),
-      progress = optDouble(session.torrent, "progress").getOrElse(0d),
+      name = optString(session.torrent.name),
+      currentFileName = currentFile.map(_.name),
+      progress = doubleOrZero(session.torrent.progress),
       currentFileProgress = currentFileProgress,
       availableRanges = availableRanges,
-      downloadSpeed = optDouble(session.torrent, "downloadSpeed").getOrElse(0d),
-      uploadSpeed = optDouble(session.torrent, "uploadSpeed").getOrElse(0d),
-      peers = optInt(session.torrent, "numPeers").getOrElse(0),
-      infoHash = optString(session.torrent, "infoHash")
+      downloadSpeed = doubleOrZero(session.torrent.downloadSpeed),
+      uploadSpeed = doubleOrZero(session.torrent.uploadSpeed),
+      peers = session.torrent.numPeers,
+      infoHash = optString(session.torrent.infoHash)
     )
 
   def shouldForceTorrentStatusEmit(previousStatus: TorrentStatus, nextStatus: TorrentStatus): Boolean =

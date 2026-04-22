@@ -4,8 +4,6 @@ import cats.effect.{IO, Ref}
 import cats.effect.std.{Dispatcher, Queue}
 import sconeplayer.shared.*
 
-import scala.scalajs.js
-
 final class ElectronShellRuntime(
     private[shell] val dispatcher: Dispatcher[IO],
     callbackQueue: Queue[IO, IO[Unit]]
@@ -25,7 +23,7 @@ final class ElectronShellRuntime(
   private[shell] val torrentClient =
     // Disable native uTP on Electron/macOS here. The installed WebTorrent build
     // loads `utp-native` by default, and that's the addon implicated in recent crashes.
-    new WebTorrent(js.Dynamic.literal(dht = true, tracker = true, utp = false, maxConns = 55))
+    new WebTorrent(new WebTorrentOptions(dht = true, tracker = true, utp = false, maxConns = 55))
   private[shell] val kernel =
     new ElectronShellRuntimeKernel(
       dispatcher = dispatcher,
