@@ -5,7 +5,6 @@ import cats.syntax.all.*
 import sconeplayer.shared.*
 
 import scala.scalajs.js
-import scala.scalajs.js.JSConverters.*
 import scala.scalajs.js.timers.setTimeout
 
 object ElectronShellTorrentRuntime:
@@ -13,22 +12,18 @@ object ElectronShellTorrentRuntime:
     val videoExtensions: Set[String]
     val subtitleExtensions: Set[String]
     val bonusHints: List[String]
-    val httpModule: js.Dynamic
+    val httpModule: NodeHttpFacade
 
     def basename(value: String): String
     def lowerExt(value: String): String
-    def optString(dynamic: js.Dynamic, field: String): Option[String]
-    def optDouble(dynamic: js.Dynamic, field: String): Option[Double]
-    def optInt(dynamic: js.Dynamic, field: String): Option[Int]
-    def optDynamic(dynamic: js.Dynamic, field: String): Option[js.Dynamic]
     def clamp01(value: Double): Double
     def defaultTorrentStatus(sessionId: String): TorrentStatus
     def newUrl(value: String, base: Option[String] = None): js.Dynamic
-    def torrentFiles(session: TorrentSession): js.Array[js.Dynamic]
-    def torrentFile(session: TorrentSession, fileIndex: Int): Option[js.Dynamic]
+    def torrentFiles(session: TorrentSession): js.Array[WebTorrentFile]
+    def torrentFile(session: TorrentSession, fileIndex: Int): Option[WebTorrentFile]
     def prioritizeTorrentFile(session: TorrentSession, fileIndex: Int): IO[Unit]
-    def torrentBitfieldHas(bitfield: js.Dynamic, pieceIndex: Int): Boolean
-    def torrentPieceLength(torrent: js.Dynamic, pieceIndex: Int): Double
+    def torrentBitfieldHas(bitfield: WebTorrentBitfield, pieceIndex: Int): Boolean
+    def torrentPieceLength(torrent: WebTorrentTorrent, pieceIndex: Int): Double
     def mergeProgressSpan(
         current: Option[(Double, Double)],
         next: (Double, Double),
@@ -45,17 +40,17 @@ object ElectronShellTorrentRuntime:
         message: String,
         minimumEmitGapMillis: Long
     ): Boolean
-    def torrentCurrentFileProgress(session: TorrentSession, currentFile: Option[js.Dynamic]): Double
+    def torrentCurrentFileProgress(session: TorrentSession, currentFile: Option[WebTorrentFile]): Double
     def updateTorrentStatus(
         session: TorrentSession,
         phase: String,
         message: String,
-        currentFile: Option[js.Dynamic],
+        currentFile: Option[WebTorrentFile],
         currentFileProgress: Double,
         availableRanges: List[ProgressSpan]
     ): Unit
     def shouldForceTorrentStatusEmit(previousStatus: TorrentStatus, nextStatus: TorrentStatus): Boolean
-    def writeCorsHeaders(response: js.Dynamic): Unit
+    def writeCorsHeaders(response: NodeHttpServerResponse): Unit
 
   trait Context:
     val support: Support
@@ -65,11 +60,11 @@ object ElectronShellTorrentRuntime:
     def enqueueCallback(effect: IO[Unit]): Unit
     def sendRendererEvent(envelope: ShellEventEnvelope): IO[Unit]
     def serveRangedContent(
-        request: js.Dynamic,
-        response: js.Dynamic,
+        request: NodeHttpIncomingMessage,
+        response: NodeHttpServerResponse,
         name: String,
         length: Long
-    )(streamFactory: (Long, Long) => js.Dynamic): Unit
+    )(streamFactory: (Long, Long) => NodeReadableStream): Unit
 
     import support.*
 
@@ -85,6 +80,19 @@ object ElectronShellTorrentRuntime:
     private val torrentFileScanBatchSize = 160
     private val torrentItemBuildBatchSize = 96
     private val torrentRangeBatchSize = 96
+
+    private def defined(value: js.Any): Boolean =
+      !js.isUndefined(value) && value != null
+
+    private def optString(value: String): Option[String] =
+      Option.when(defined(value.asInstanceOf[js.Any]))(value)
+
+    private def doubleOrZero(value: Double): Double =
+      if value.isNaN then 0d else value
+
+    private def eventMessage(value: js.Any, fallback: String): String =
+      if !defined(value) then fallback
+      else optString(value.asInstanceOf[WebTorrentEventError].message).getOrElse(fallback)
 
     private def registerTorrentSession(input: String): IO[Unit] =
       IO {
@@ -148,22 +156,23 @@ object ElectronShellTorrentRuntime:
             torrent.on(
               "warning",
               js.Any
-                .fromFunction1((warning: js.Dynamic) =>
-                  enqueueTorrentStatusRefresh(session, "warning", warning.message.toString)
+                .fromFunction1((warning: js.Any) =>
+                  val message = eventMessage(warning, "Torrent warning.")
+                  enqueueTorrentStatusRefresh(session, "warning", message)
                 )
-                .asInstanceOf[js.Function1[js.Dynamic, Unit]]
+                .asInstanceOf[js.Function1[js.Any, Unit]]
             )
             torrent.on(
               "error",
               js.Any
-                .fromFunction1((error: js.Dynamic) =>
-                  val message = optString(error, "message").getOrElse("Torrent failed to open.")
+                .fromFunction1((error: js.Any) =>
+                  val message = eventMessage(error, "Torrent failed to open.")
                   enqueueCallback(
                     refreshTorrentStatus(session, "error", message) *>
                       dispatchTorrentLaunchResponse(ResolveResponse(Nil, List(message)))
                   )
                 )
-                .asInstanceOf[js.Function1[js.Dynamic, Unit]]
+                .asInstanceOf[js.Function1[js.Any, Unit]]
             )
             torrent.on(
               "ready",
@@ -211,12 +220,12 @@ object ElectronShellTorrentRuntime:
         }
 
     private def scanTorrentFiles(
-        files: js.Array[js.Dynamic]
-    ): IO[(List[(js.Dynamic, Int)], List[(js.Dynamic, Int)], Option[Int])] =
+        files: js.Array[WebTorrentFile]
+    ): IO[(List[(WebTorrentFile, Int)], List[(WebTorrentFile, Int)], Option[Int])] =
       final case class ScanState(
           nextIndex: Int,
-          playableAcc: List[(js.Dynamic, Int)],
-          subtitleAcc: List[(js.Dynamic, Int)],
+          playableAcc: List[(WebTorrentFile, Int)],
+          subtitleAcc: List[(WebTorrentFile, Int)],
           bestPlayable: Option[(Int, Double)]
       )
 
@@ -233,7 +242,7 @@ object ElectronShellTorrentRuntime:
 
               while index < batchEnd do
                 val file = files(index)
-                val ext = lowerExt(file.selectDynamic("name").toString)
+                val ext = lowerExt(file.name)
 
                 if videoExtensions.contains(ext) then
                   batchPlayableAcc = (file, index) :: batchPlayableAcc
@@ -262,10 +271,10 @@ object ElectronShellTorrentRuntime:
     private def buildTorrentSubtitleCandidates(
         session: TorrentSession,
         baseUrl: String,
-        subtitleEntries: List[(js.Dynamic, Int)]
+        subtitleEntries: List[(WebTorrentFile, Int)]
     ): IO[List[SubtitleCandidate]] =
       final case class BuildState(
-          remaining: List[(js.Dynamic, Int)],
+          remaining: List[(WebTorrentFile, Int)],
           acc: List[SubtitleCandidate]
       )
 
@@ -278,7 +287,7 @@ object ElectronShellTorrentRuntime:
               val nextAcc = batch.foldLeft(state.acc) { case (candidates, (subtitleFile, subtitleIndex)) =>
                 SubtitleCandidate(
                   id = s"${session.sessionId}:subtitle:$subtitleIndex",
-                  name = basename(subtitleFile.selectDynamic("name").toString),
+                  name = basename(subtitleFile.name),
                   sourceUrl = s"$baseUrl/file/$subtitleIndex",
                   kind = "torrent-sidecar",
                   language = None
@@ -302,11 +311,11 @@ object ElectronShellTorrentRuntime:
               playableEntries.filter(_._2 == defaultFileIndex) ++ playableEntries.filterNot(_._2 == defaultFileIndex)
 
             def buildPlayableItems(
-                remaining: List[(js.Dynamic, Int)],
+                remaining: List[(WebTorrentFile, Int)],
                 subtitleCandidates: List[SubtitleCandidate]
             ): IO[List[SourceItem]] =
               final case class BuildState(
-                  remaining: List[(js.Dynamic, Int)],
+                  remaining: List[(WebTorrentFile, Int)],
                   acc: List[SourceItem]
               )
 
@@ -320,7 +329,7 @@ object ElectronShellTorrentRuntime:
                         SourceItem(
                           id = s"${session.sessionId}:$fileIndex",
                           kind = "stream",
-                          name = basename(file.selectDynamic("name").toString),
+                          name = basename(file.name),
                           path = None,
                           uri = Some(s"$baseUrl/file/$fileIndex"),
                           playbackUrl = s"$baseUrl/file/$fileIndex",
@@ -347,7 +356,7 @@ object ElectronShellTorrentRuntime:
                 buildPlayableItems(orderedPlayableEntries, subtitleCandidates).flatMap { playableItems =>
                   IO(session.playableItems = playableItems) *>
                     prioritizeTorrentFile(session, defaultFileIndex) *>
-                    refreshTorrentStatus(session, "ready", s"Ready to play ${optString(session.torrent, "name").getOrElse("torrent")}.")
+                    refreshTorrentStatus(session, "ready", s"Ready to play ${optString(session.torrent.name).getOrElse("torrent")}.")
                       .as(ResolveResponse(playableItems, Nil))
                 }
               }
@@ -365,61 +374,61 @@ object ElectronShellTorrentRuntime:
 
           if cacheFresh then IO.pure(session.cachedAvailableRanges)
           else
-            optDynamic(session.torrent, "bitfield") match
-              case None => IO.pure(Nil)
-              case Some(bitfield) =>
-                val fileOffset = optDouble(file, "offset").getOrElse(0d)
-                val fileLength = optDouble(file, "length").getOrElse(0d)
-                val startPiece = optInt(file, "_startPiece").getOrElse(-1)
-                val endPiece = optInt(file, "_endPiece").getOrElse(-1)
-                val pieceLength = optDouble(session.torrent, "pieceLength").getOrElse(0d)
+            val bitfield = session.torrent.bitfield
+            if !defined(bitfield.asInstanceOf[js.Any]) then IO.pure(Nil)
+            else
+              val fileOffset = doubleOrZero(file.offset)
+              val fileLength = file.length
+              val startPiece = file.startPiece
+              val endPiece = file.endPiece
+              val pieceLength = doubleOrZero(session.torrent.pieceLength)
 
-                if fileLength <= 0d || startPiece < 0 || endPiece < startPiece || pieceLength <= 0d then IO.pure(Nil)
-                else
-                  val batchSize = torrentRangeBatchSize
+              if fileLength <= 0d || startPiece < 0 || endPiece < startPiece || pieceLength <= 0d then IO.pure(Nil)
+              else
+                val batchSize = torrentRangeBatchSize
 
-                  final case class RangeState(
-                      nextPieceIndex: Int,
-                      currentRange: Option[(Double, Double)],
-                      acc: List[ProgressSpan]
-                  )
+                final case class RangeState(
+                    nextPieceIndex: Int,
+                    currentRange: Option[(Double, Double)],
+                    acc: List[ProgressSpan]
+                )
 
-                  cats.Monad[IO]
-                    .iterateUntilM(RangeState(startPiece, None, Nil)) { state =>
-                      if state.nextPieceIndex > endPiece then IO.pure(state)
-                      else
-                        IO {
-                          val batchEnd = math.min(endPiece, state.nextPieceIndex + batchSize - 1)
-                          var openRange = state.currentRange
-                          var ranges = state.acc
-                          var pieceIndex = state.nextPieceIndex
+                cats.Monad[IO]
+                  .iterateUntilM(RangeState(startPiece, None, Nil)) { state =>
+                    if state.nextPieceIndex > endPiece then IO.pure(state)
+                    else
+                      IO {
+                        val batchEnd = math.min(endPiece, state.nextPieceIndex + batchSize - 1)
+                        var openRange = state.currentRange
+                        var ranges = state.acc
+                        var pieceIndex = state.nextPieceIndex
 
-                          while pieceIndex <= batchEnd do
-                            if torrentBitfieldHas(bitfield, pieceIndex) then
-                              val pieceStart = pieceIndex.toDouble * pieceLength
-                              val pieceEnd = pieceStart + torrentPieceLength(session.torrent, pieceIndex)
-                              val overlapStart = math.max(pieceStart, fileOffset)
-                              val overlapEnd = math.min(pieceEnd, fileOffset + fileLength)
+                        while pieceIndex <= batchEnd do
+                          if torrentBitfieldHas(bitfield, pieceIndex) then
+                            val pieceStart = pieceIndex.toDouble * pieceLength
+                            val pieceEnd = pieceStart + torrentPieceLength(session.torrent, pieceIndex)
+                            val overlapStart = math.max(pieceStart, fileOffset)
+                            val overlapEnd = math.min(pieceEnd, fileOffset + fileLength)
 
-                              if overlapEnd > overlapStart then
-                                val normalized = (
-                                  clamp01((overlapStart - fileOffset) / fileLength),
-                                  clamp01((overlapEnd - fileOffset) / fileLength)
-                                )
-                                val merged = mergeProgressSpan(openRange, normalized, ranges)
-                                openRange = merged._1
-                                ranges = merged._2
+                            if overlapEnd > overlapStart then
+                              val normalized = (
+                                clamp01((overlapStart - fileOffset) / fileLength),
+                                clamp01((overlapEnd - fileOffset) / fileLength)
+                              )
+                              val merged = mergeProgressSpan(openRange, normalized, ranges)
+                              openRange = merged._1
+                              ranges = merged._2
 
-                            pieceIndex += 1
+                          pieceIndex += 1
 
-                          RangeState(batchEnd + 1, openRange, ranges)
-                        }.flatMap { nextState =>
-                          if nextState.nextPieceIndex > endPiece then IO.pure(nextState)
-                          else IO.cede.as(nextState)
-                        }
-                    }(_.nextPieceIndex > endPiece)
-                    .map(state => finalizeProgressSpans(state.currentRange, state.acc))
-                    .flatTap { ranges =>
+                        RangeState(batchEnd + 1, openRange, ranges)
+                      }.flatMap { nextState =>
+                        if nextState.nextPieceIndex > endPiece then IO.pure(nextState)
+                        else IO.cede.as(nextState)
+                      }
+                  }(_.nextPieceIndex > endPiece)
+                  .map(state => finalizeProgressSpans(state.currentRange, state.acc))
+                  .flatTap { ranges =>
                     IO {
                       session.cachedAvailableRanges = ranges
                       session.lastAvailableRangesAt = System.currentTimeMillis()
@@ -427,9 +436,9 @@ object ElectronShellTorrentRuntime:
                     }
                   }
 
-    def torrentFileScore(file: js.Dynamic): Double =
-      val name = file.selectDynamic("name").toString.toLowerCase
-      val length = optDouble(file, "length").getOrElse(0d)
+    def torrentFileScore(file: WebTorrentFile): Double =
+      val name = file.name.toLowerCase
+      val length = file.length
       val bonusPenalty = if bonusHints.exists(name.contains) then 350_000_000d else 0d
       val extensionBonus = if videoExtensions.contains(lowerExt(name)) then 800_000_000d else 0d
       extensionBonus + length - bonusPenalty
@@ -438,15 +447,17 @@ object ElectronShellTorrentRuntime:
       IO.async_[String] { callback =>
         val server = httpModule.createServer(
           js.Any
-            .fromFunction2((request: js.Dynamic, response: js.Dynamic) => serveTorrentRequest(session, request, response))
-            .asInstanceOf[js.Function2[js.Dynamic, js.Dynamic, Unit]]
+            .fromFunction2((request: NodeHttpIncomingMessage, response: NodeHttpServerResponse) =>
+              serveTorrentRequest(session, request, response)
+            )
+            .asInstanceOf[js.Function2[NodeHttpIncomingMessage, NodeHttpServerResponse, Unit]]
         )
 
         server.once(
           "error",
           js.Any
-            .fromFunction1((error: js.Dynamic) => callback(Left(js.JavaScriptException(error))))
-            .asInstanceOf[js.Function1[js.Dynamic, Unit]]
+            .fromFunction1((error: js.Any) => callback(Left(js.JavaScriptException(error))))
+            .asInstanceOf[js.Function1[js.Any, Unit]]
         )
         server.listen(
           0,
@@ -455,13 +466,13 @@ object ElectronShellTorrentRuntime:
             .fromFunction0(() =>
               val address = server.address()
               session.server = Some(server)
-              callback(Right(s"http://127.0.0.1:${address.port.asInstanceOf[Int]}/session/${session.sessionId}"))
+              callback(Right(s"http://127.0.0.1:${address.port}/session/${session.sessionId}"))
             )
             .asInstanceOf[js.Function0[Unit]]
         )
       }
 
-    def serveTorrentRequest(session: TorrentSession, request: js.Dynamic, response: js.Dynamic): Unit =
+    def serveTorrentRequest(session: TorrentSession, request: NodeHttpIncomingMessage, response: NodeHttpServerResponse): Unit =
       writeCorsHeaders(response)
       if request.method.toString == "OPTIONS" then
         response.writeHead(204)
@@ -480,9 +491,9 @@ object ElectronShellTorrentRuntime:
                 response.writeHead(404)
                 response.end("Unknown file")
               case Some(file) =>
-                val length = optDouble(file, "length").getOrElse(0d).toLong
-                serveRangedContent(request, response, file.selectDynamic("name").toString, length) { (start, end) =>
-                  file.createReadStream(js.Dynamic.literal(start = start, end = end))
+                val length = file.length.toLong
+                serveRangedContent(request, response, file.name, length) { (start, end) =>
+                  file.createReadStream(new NodeReadStreamOptions(start, end))
                 }
 
     def refreshTorrentStatus(
@@ -575,7 +586,7 @@ object ElectronShellTorrentRuntime:
           torrentClient.destroy(js.Any.fromFunction0(() => callback(Right(()))).asInstanceOf[js.Function0[Unit]])
         }
 
-    def closeServerNoWait(server: Option[js.Dynamic]): IO[Unit] =
+    def closeServerNoWait(server: Option[NodeHttpServer]): IO[Unit] =
       IO {
         server.foreach { value =>
           try value.close(js.Any.fromFunction0(() => ()).asInstanceOf[js.Function0[Unit]])
@@ -583,7 +594,7 @@ object ElectronShellTorrentRuntime:
         }
       }
 
-    def destroyTorrentNoWait(torrent: js.Dynamic): IO[Unit] =
+    def destroyTorrentNoWait(torrent: WebTorrentTorrent): IO[Unit] =
       IO {
         if !js.isUndefined(torrent) && torrent != null then
           try torrent.destroy(js.Any.fromFunction0(() => ()).asInstanceOf[js.Function0[Unit]])
@@ -599,7 +610,7 @@ object ElectronShellTorrentRuntime:
           }
       }
 
-    def closeServer(server: Option[js.Dynamic]): IO[Unit] =
+    def closeServer(server: Option[NodeHttpServer]): IO[Unit] =
       server match
         case None => IO.unit
         case Some(value) =>
@@ -607,7 +618,7 @@ object ElectronShellTorrentRuntime:
             value.close(js.Any.fromFunction0(() => callback(Right(()))).asInstanceOf[js.Function0[Unit]])
           }
 
-    def destroyTorrent(torrent: js.Dynamic): IO[Unit] =
+    def destroyTorrent(torrent: WebTorrentTorrent): IO[Unit] =
       IO.async_[Unit] { callback =>
         if js.isUndefined(torrent) || torrent == null then callback(Right(()))
         else torrent.destroy(js.Any.fromFunction0(() => callback(Right(()))).asInstanceOf[js.Function0[Unit]])

@@ -70,19 +70,19 @@ private[shell] final class ElectronShellRuntimeKernel(
     IO(ElectronModule.clipboard.writeText(value)).void
 
   def appendDebugLog(value: String): IO[Unit] =
-    promiseToIO(fsPromises.appendFile(debugLogPath, s"$value\n", "utf8").asInstanceOf[js.Promise[js.Any]]).void
+    promiseToIO(fsPromises.appendFile(debugLogPath, s"$value\n", "utf8")).void
 
   def serveRangedContent(
-      request: js.Dynamic,
-      response: js.Dynamic,
+      request: NodeHttpIncomingMessage,
+      response: NodeHttpServerResponse,
       name: String,
       length: Long
-  )(streamFactory: (Long, Long) => js.Dynamic): Unit =
+  )(streamFactory: (Long, Long) => NodeReadableStream): Unit =
     if length <= 0 then
       response.writeHead(404)
       response.end("Empty file")
     else
-      val rangeInfo = parseRangeHeader(optString(request.headers, "range"), length)
+      val rangeInfo = parseRangeHeader(request.headers.range.toOption, length)
       val start = rangeInfo._1
       val end = rangeInfo._2
       val partial = rangeInfo._3
@@ -106,8 +106,7 @@ private[shell] final class ElectronShellRuntimeKernel(
           "close",
           js.Any
             .fromFunction0(() =>
-              val destroy = stream.selectDynamic("destroy")
-              if !js.isUndefined(destroy) && destroy != null then destroy.call(stream)
+              stream.destroy()
             )
             .asInstanceOf[js.Function0[Unit]]
         )
@@ -115,17 +114,12 @@ private[shell] final class ElectronShellRuntimeKernel(
         stream.once(
           "error",
           js.Any
-            .fromFunction1((_: js.Dynamic) =>
-              val writableEnded =
-                response.selectDynamic("writableEnded").asInstanceOf[js.UndefOr[Boolean]].toOption.getOrElse(false)
-              val destroyed =
-                response.selectDynamic("destroyed").asInstanceOf[js.UndefOr[Boolean]].toOption.getOrElse(false)
-
-              if !writableEnded && !destroyed then
+            .fromFunction1((_: js.Any) =>
+              if !response.writableEnded && !response.destroyed then
                 response.writeHead(499)
                 response.end()
             )
-            .asInstanceOf[js.Function1[js.Dynamic, Unit]]
+            .asInstanceOf[js.Function1[js.Any, Unit]]
         )
 
         stream.pipe(response)

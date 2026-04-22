@@ -11,7 +11,7 @@ import scala.scalajs.js.JSConverters.*
 
 object ElectronShellLifecycleRuntime:
   trait Support:
-    def fsPromises: js.Dynamic
+    def fsPromises: NodeFsPromisesFacade
     def promiseToIO[A](promise: js.Promise[A]): IO[A]
     def basename(value: String): String
     def dirname(value: String): String
@@ -389,7 +389,7 @@ object ElectronShellLifecycleRuntime:
     def inspectMediaJson(raw: String): IO[String]
 
     def resetDebugLogFile: IO[Unit] =
-      promiseToIO(fsPromises.writeFile(debugLogPath, "", "utf8").asInstanceOf[js.Promise[js.Any]]).void
+      promiseToIO(fsPromises.writeFile(debugLogPath, "", "utf8")).void
 
     def updatePowerSaveBlocker(state: PlaybackPowerState): IO[Unit] =
       val shouldHold = state.playing && !state.paused

@@ -46,10 +46,10 @@ private[shell] object ElectronShellRuntimeContexts:
     final def localMediaToken: String =
       state.localMediaToken
 
-    final def localMediaServer: Option[js.Dynamic] =
+    final def localMediaServer: Option[NodeHttpServer] =
       state.localMediaServer
 
-    final def setLocalMediaServer(value: Option[js.Dynamic]): Unit =
+    final def setLocalMediaServer(value: Option[NodeHttpServer]): Unit =
       state.localMediaServer = value
 
     final def localMediaBaseUrl: Option[String] =
@@ -129,10 +129,10 @@ private[shell] object ElectronShellRuntimeContexts:
 
     export runtime.{closeServer, closeServerNoWait}
 
-    def stat(value: String): IO[Option[js.Dynamic]] =
+    def stat(value: String): IO[Option[NodeFsStats]] =
       runtime.source.stat(value)
 
-    def isDirectory(entry: js.Dynamic): Boolean =
+    def isDirectory(entry: NodeFsStats): Boolean =
       runtime.source.isDirectory(entry)
 
   private[shell] final class SourceContext(runtime: ElectronShellRuntime)
