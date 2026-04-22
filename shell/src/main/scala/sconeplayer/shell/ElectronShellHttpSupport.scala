@@ -1,14 +1,11 @@
 package sconeplayer.shell
 
-import scala.scalajs.js
-
 object ElectronShellHttpSupport:
   import ElectronShellSupport.{decodeUrlPathSegment, encodeUrlPathSegment, pathModule}
 
   def encodeLocalMediaPath(value: String): String =
     pathModule
       .resolve(value)
-      .asInstanceOf[String]
       .replace("\\", "/")
       .split("/", -1)
       .toList
@@ -31,7 +28,7 @@ object ElectronShellHttpSupport:
         else decoded
       }
 
-  def writeCorsHeaders(response: js.Dynamic): Unit =
+  def writeCorsHeaders(response: NodeHttpServerResponse): Unit =
     response.setHeader("Access-Control-Allow-Origin", "*")
     response.setHeader("Access-Control-Allow-Headers", "*")
 

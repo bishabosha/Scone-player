@@ -10,13 +10,13 @@ import scala.scalajs.js
 import scala.scalajs.js.JSConverters.*
 
 object ElectronShellSupport:
-  val pathModule = NodePathModule.asInstanceOf[js.Dynamic]
-  val fsPromises = FsPromisesModule.asInstanceOf[js.Dynamic]
-  val fsModule = FsModule.asInstanceOf[js.Dynamic]
-  val httpModule = HttpModule.asInstanceOf[js.Dynamic]
-  val osModule = OsModule.asInstanceOf[js.Dynamic]
-  val childProcessModule = ChildProcessModule.asInstanceOf[js.Dynamic]
-  val urlModule = UrlModule.asInstanceOf[js.Dynamic]
+  val pathModule: NodePathFacade = NodePathModule
+  val fsPromises: NodeFsPromisesFacade = FsPromisesModule
+  val fsModule: NodeFsFacade = FsModule
+  val httpModule: NodeHttpFacade = HttpModule
+  val osModule: NodeOsFacade = OsModule
+  val childProcessModule: NodeChildProcessFacade = ChildProcessModule
+  val urlModule: NodeUrlFacade = UrlModule
 
   val videoExtensions = Set(
     ".3gp",
@@ -82,23 +82,23 @@ object ElectronShellSupport:
     IO.fromEither(JsonSupport.fromJson[A](raw).leftMap(new RuntimeException(_)))
 
   def lowerExt(value: String): String =
-    pathModule.extname(value).asInstanceOf[String].toLowerCase
+    pathModule.extname(value).toLowerCase
 
   def basename(value: String): String =
-    pathModule.basename(value).asInstanceOf[String]
+    pathModule.basename(value)
 
   def dirname(value: String): String =
-    pathModule.dirname(value).asInstanceOf[String]
+    pathModule.dirname(value)
 
   def resolvePath(base: String, value: String): String =
-    pathModule.resolve(base, value).asInstanceOf[String]
+    pathModule.resolve(base, value)
 
   def joinPath(first: String, second: String, third: String, fourth: String = ""): String =
-    if fourth.nonEmpty then pathModule.join(first, second, third, fourth).asInstanceOf[String]
-    else pathModule.join(first, second, third).asInstanceOf[String]
+    if fourth.nonEmpty then pathModule.join(first, second, third, fourth)
+    else pathModule.join(first, second, third)
 
   def fileUrlToPath(value: String): String =
-    urlModule.fileURLToPath(value).asInstanceOf[String]
+    urlModule.fileURLToPath(value)
 
   def encodeUrlPathSegment(value: String): String =
     js.Dynamic.global.encodeURIComponent(value).asInstanceOf[String]
@@ -107,7 +107,7 @@ object ElectronShellSupport:
     js.Dynamic.global.decodeURIComponent(value).asInstanceOf[String]
 
   def tmpDir: String =
-    osModule.tmpdir().asInstanceOf[String]
+    osModule.tmpdir()
 
   def defaultTorrentStatus(sessionId: String): TorrentStatus =
     TorrentStatus(

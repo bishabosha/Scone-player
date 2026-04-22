@@ -13,7 +13,7 @@ final class ElectronShellState private (
     val localMediaToken: String
 ):
   var mainWindow: Option[js.Dynamic] = None
-  var localMediaServer: Option[js.Dynamic] = None
+  var localMediaServer: Option[NodeHttpServer] = None
   var localMediaBaseUrl: Option[String] = None
   var attachedWindow: Option[js.Dynamic] = None
   var attachedPlayerPluginId: Option[String] = None

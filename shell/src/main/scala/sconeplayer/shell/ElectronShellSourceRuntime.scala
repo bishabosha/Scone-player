@@ -9,9 +9,9 @@ import scala.scalajs.js.JSConverters.*
 
 object ElectronShellSourceRuntime:
   trait Support:
-    def fsModule: js.Dynamic
-    def fsPromises: js.Dynamic
-    def childProcessModule: js.Dynamic
+    def fsModule: NodeFsFacade
+    def fsPromises: NodeFsPromisesFacade
+    def childProcessModule: NodeChildProcessFacade
 
     def promiseToIO[A](promise: js.Promise[A]): IO[A]
     def basename(value: String): String
@@ -225,26 +225,26 @@ object ElectronShellSourceRuntime:
     def isLikelyUrl(value: String): Boolean =
       value.startsWith("http://") || value.startsWith("https://") || value.startsWith("file:") || value.startsWith("magnet:?")
 
-    def stat(value: String): IO[Option[js.Dynamic]] =
-      IO.async_[Option[js.Dynamic]] { callback =>
+    def stat(value: String): IO[Option[NodeFsStats]] =
+      IO.async_[Option[NodeFsStats]] { callback =>
         fsModule.stat(
           value,
           js.Any
-            .fromFunction2((error: js.Any, stats: js.Dynamic) =>
+            .fromFunction2((error: js.Any, stats: NodeFsStats) =>
               if js.isUndefined(error) || error == null then
                 if js.isUndefined(stats) || stats == null then callback(Right(None))
                 else callback(Right(Some(stats)))
               else callback(Right(None))
             )
-            .asInstanceOf[js.Function2[js.Any, js.Dynamic, Unit]]
+            .asInstanceOf[js.Function2[js.Any, NodeFsStats, Unit]]
         )
       }
 
-    def isDirectory(entry: js.Dynamic): Boolean =
-      entry.selectDynamic("isDirectory").asInstanceOf[js.Dynamic].call(entry).asInstanceOf[Boolean]
+    def isDirectory(entry: NodeFsStats): Boolean =
+      entry.isDirectory()
 
     def readTextFile(value: String): IO[String] =
-      promiseToIO(fsPromises.readFile(value, "utf8").asInstanceOf[js.Promise[String]])
+      promiseToIO(fsPromises.readFile(value, "utf8"))
 
     def fetchText(url: String): IO[String] =
       promiseToIO(js.Dynamic.global.fetch(url).asInstanceOf[js.Promise[js.Dynamic]]).flatMap { response =>
@@ -371,8 +371,8 @@ object ElectronShellSourceRuntime:
                 child.on(
                   "close",
                   js.Any
-                    .fromFunction1((code: Int) =>
-                      if code != 0 || output.isEmpty then callback(Right(None))
+                    .fromFunction1((code: js.Any) =>
+                      if code.asInstanceOf[Int] != 0 || output.isEmpty then callback(Right(None))
                       else
                         val parsed = js.JSON.parse(output.toString).asInstanceOf[js.Dynamic]
                         val streams =
@@ -412,6 +412,6 @@ object ElectronShellSourceRuntime:
                           )
                         )
                     )
-                    .asInstanceOf[js.Function1[Int, Unit]]
+                    .asInstanceOf[js.Function1[js.Any, Unit]]
                 )
               }

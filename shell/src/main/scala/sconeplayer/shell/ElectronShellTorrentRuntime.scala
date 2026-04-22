@@ -13,7 +13,7 @@ object ElectronShellTorrentRuntime:
     val videoExtensions: Set[String]
     val subtitleExtensions: Set[String]
     val bonusHints: List[String]
-    val httpModule: js.Dynamic
+    val httpModule: NodeHttpFacade
 
     def basename(value: String): String
     def lowerExt(value: String): String
@@ -55,7 +55,7 @@ object ElectronShellTorrentRuntime:
         availableRanges: List[ProgressSpan]
     ): Unit
     def shouldForceTorrentStatusEmit(previousStatus: TorrentStatus, nextStatus: TorrentStatus): Boolean
-    def writeCorsHeaders(response: js.Dynamic): Unit
+    def writeCorsHeaders(response: NodeHttpServerResponse): Unit
 
   trait Context:
     val support: Support
@@ -65,11 +65,11 @@ object ElectronShellTorrentRuntime:
     def enqueueCallback(effect: IO[Unit]): Unit
     def sendRendererEvent(envelope: ShellEventEnvelope): IO[Unit]
     def serveRangedContent(
-        request: js.Dynamic,
-        response: js.Dynamic,
+        request: NodeHttpIncomingMessage,
+        response: NodeHttpServerResponse,
         name: String,
         length: Long
-    )(streamFactory: (Long, Long) => js.Dynamic): Unit
+    )(streamFactory: (Long, Long) => NodeReadableStream): Unit
 
     import support.*
 
@@ -438,15 +438,17 @@ object ElectronShellTorrentRuntime:
       IO.async_[String] { callback =>
         val server = httpModule.createServer(
           js.Any
-            .fromFunction2((request: js.Dynamic, response: js.Dynamic) => serveTorrentRequest(session, request, response))
-            .asInstanceOf[js.Function2[js.Dynamic, js.Dynamic, Unit]]
+            .fromFunction2((request: NodeHttpIncomingMessage, response: NodeHttpServerResponse) =>
+              serveTorrentRequest(session, request, response)
+            )
+            .asInstanceOf[js.Function2[NodeHttpIncomingMessage, NodeHttpServerResponse, Unit]]
         )
 
         server.once(
           "error",
           js.Any
-            .fromFunction1((error: js.Dynamic) => callback(Left(js.JavaScriptException(error))))
-            .asInstanceOf[js.Function1[js.Dynamic, Unit]]
+            .fromFunction1((error: js.Any) => callback(Left(js.JavaScriptException(error))))
+            .asInstanceOf[js.Function1[js.Any, Unit]]
         )
         server.listen(
           0,
@@ -455,13 +457,13 @@ object ElectronShellTorrentRuntime:
             .fromFunction0(() =>
               val address = server.address()
               session.server = Some(server)
-              callback(Right(s"http://127.0.0.1:${address.port.asInstanceOf[Int]}/session/${session.sessionId}"))
+              callback(Right(s"http://127.0.0.1:${address.port}/session/${session.sessionId}"))
             )
             .asInstanceOf[js.Function0[Unit]]
         )
       }
 
-    def serveTorrentRequest(session: TorrentSession, request: js.Dynamic, response: js.Dynamic): Unit =
+    def serveTorrentRequest(session: TorrentSession, request: NodeHttpIncomingMessage, response: NodeHttpServerResponse): Unit =
       writeCorsHeaders(response)
       if request.method.toString == "OPTIONS" then
         response.writeHead(204)
@@ -482,7 +484,7 @@ object ElectronShellTorrentRuntime:
               case Some(file) =>
                 val length = optDouble(file, "length").getOrElse(0d).toLong
                 serveRangedContent(request, response, file.selectDynamic("name").toString, length) { (start, end) =>
-                  file.createReadStream(js.Dynamic.literal(start = start, end = end))
+                  file.createReadStream(new NodeReadStreamOptions(start, end)).asInstanceOf[NodeReadableStream]
                 }
 
     def refreshTorrentStatus(
@@ -575,7 +577,7 @@ object ElectronShellTorrentRuntime:
           torrentClient.destroy(js.Any.fromFunction0(() => callback(Right(()))).asInstanceOf[js.Function0[Unit]])
         }
 
-    def closeServerNoWait(server: Option[js.Dynamic]): IO[Unit] =
+    def closeServerNoWait(server: Option[NodeHttpServer]): IO[Unit] =
       IO {
         server.foreach { value =>
           try value.close(js.Any.fromFunction0(() => ()).asInstanceOf[js.Function0[Unit]])
@@ -599,7 +601,7 @@ object ElectronShellTorrentRuntime:
           }
       }
 
-    def closeServer(server: Option[js.Dynamic]): IO[Unit] =
+    def closeServer(server: Option[NodeHttpServer]): IO[Unit] =
       server match
         case None => IO.unit
         case Some(value) =>

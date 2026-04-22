@@ -126,11 +126,11 @@ final class ElectronShellRuntime(
     kernel.appendDebugLog(value)
 
   private[shell] def serveRangedContent(
-      request: js.Dynamic,
-      response: js.Dynamic,
+      request: NodeHttpIncomingMessage,
+      response: NodeHttpServerResponse,
       name: String,
       length: Long
-  )(streamFactory: (Long, Long) => js.Dynamic): Unit =
+  )(streamFactory: (Long, Long) => NodeReadableStream): Unit =
     kernel.serveRangedContent(request, response, name, length)(streamFactory)
 
   private[shell] def fastQuitCleanup: IO[Unit] =

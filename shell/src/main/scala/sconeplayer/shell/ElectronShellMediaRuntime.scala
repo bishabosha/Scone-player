@@ -8,8 +8,8 @@ import scala.scalajs.js
 
 object ElectronShellMediaRuntime:
   trait Support:
-    def httpModule: js.Dynamic
-    def fsModule: js.Dynamic
+    def httpModule: NodeHttpFacade
+    def fsModule: NodeFsFacade
 
     def promiseToIO[A](promise: js.Promise[A]): IO[A]
     def basename(value: String): String
@@ -27,28 +27,28 @@ object ElectronShellMediaRuntime:
     ): SourceItem
     def encodeLocalMediaPath(value: String): String
     def decodeLocalMediaPath(pathname: String): Option[String]
-    def writeCorsHeaders(response: js.Dynamic): Unit
+    def writeCorsHeaders(response: NodeHttpServerResponse): Unit
 
   trait Context:
     val support: Support
     def localMediaToken: String
 
-    def localMediaServer: Option[js.Dynamic]
-    def setLocalMediaServer(value: Option[js.Dynamic]): Unit
+    def localMediaServer: Option[NodeHttpServer]
+    def setLocalMediaServer(value: Option[NodeHttpServer]): Unit
     def localMediaBaseUrl: Option[String]
     def setLocalMediaBaseUrl(value: Option[String]): Unit
 
     def runDetached(label: String)(effect: IO[Unit]): Unit
-    def stat(value: String): IO[Option[js.Dynamic]]
-    def isDirectory(entry: js.Dynamic): Boolean
+    def stat(value: String): IO[Option[NodeFsStats]]
+    def isDirectory(entry: NodeFsStats): Boolean
     def serveRangedContent(
-        request: js.Dynamic,
-        response: js.Dynamic,
+        request: NodeHttpIncomingMessage,
+        response: NodeHttpServerResponse,
         name: String,
         length: Long
-    )(streamFactory: (Long, Long) => js.Dynamic): Unit
-    def closeServer(server: Option[js.Dynamic]): IO[Unit]
-    def closeServerNoWait(server: Option[js.Dynamic]): IO[Unit]
+    )(streamFactory: (Long, Long) => NodeReadableStream): Unit
+    def closeServer(server: Option[NodeHttpServer]): IO[Unit]
+    def closeServerNoWait(server: Option[NodeHttpServer]): IO[Unit]
 
     import support.*
 
@@ -61,15 +61,17 @@ object ElectronShellMediaRuntime:
       IO.async_[String] { callback =>
         val server = httpModule.createServer(
           js.Any
-            .fromFunction2((request: js.Dynamic, response: js.Dynamic) => serveLocalMediaRequest(request, response))
-            .asInstanceOf[js.Function2[js.Dynamic, js.Dynamic, Unit]]
+            .fromFunction2((request: NodeHttpIncomingMessage, response: NodeHttpServerResponse) =>
+              serveLocalMediaRequest(request, response)
+            )
+            .asInstanceOf[js.Function2[NodeHttpIncomingMessage, NodeHttpServerResponse, Unit]]
         )
 
         server.once(
           "error",
           js.Any
-            .fromFunction1((error: js.Dynamic) => callback(Left(js.JavaScriptException(error))))
-            .asInstanceOf[js.Function1[js.Dynamic, Unit]]
+            .fromFunction1((error: js.Any) => callback(Left(js.JavaScriptException(error))))
+            .asInstanceOf[js.Function1[js.Any, Unit]]
         )
         server.listen(
           0,
@@ -77,7 +79,7 @@ object ElectronShellMediaRuntime:
           js.Any
             .fromFunction0(() =>
               val address = server.address()
-              val baseUrl = s"http://127.0.0.1:${address.port.asInstanceOf[Int]}"
+              val baseUrl = s"http://127.0.0.1:${address.port}"
               setLocalMediaServer(Some(server))
               setLocalMediaBaseUrl(Some(baseUrl))
               callback(Right(baseUrl))
@@ -112,7 +114,7 @@ object ElectronShellMediaRuntime:
     def resolveLocalPlayableItem(value: String): IO[SourceItem] =
       localDirectItem(basename(value), value, "local")
 
-    def serveLocalMediaRequest(request: js.Dynamic, response: js.Dynamic): Unit =
+    def serveLocalMediaRequest(request: NodeHttpIncomingMessage, response: NodeHttpServerResponse): Unit =
       writeCorsHeaders(response)
       if request.method.toString == "OPTIONS" then
         response.writeHead(204)
@@ -126,13 +128,13 @@ object ElectronShellMediaRuntime:
           case Some(localPath) =>
             runDetached(s"serve local file: ${basename(localPath)}")(serveLocalFile(localPath, request, response))
 
-    def serveLocalFile(localPath: String, request: js.Dynamic, response: js.Dynamic): IO[Unit] =
+    def serveLocalFile(localPath: String, request: NodeHttpIncomingMessage, response: NodeHttpServerResponse): IO[Unit] =
       serveFilesystemPath(localPath, request, response, directoryMessage = "Directories are not supported")
 
     def serveFilesystemPath(
         filePath: String,
-        request: js.Dynamic,
-        response: js.Dynamic,
+        request: NodeHttpIncomingMessage,
+        response: NodeHttpServerResponse,
         directoryMessage: String
     ): IO[Unit] =
       stat(filePath)
@@ -150,18 +152,16 @@ object ElectronShellMediaRuntime:
               ()
             }
           case Some(entry) =>
-            val length = optDouble(entry, "size").getOrElse(0d).toLong
+            val length = entry.size.toLong
             IO {
               serveRangedContent(request, response, basename(filePath), length) { (start, end) =>
-                fsModule.createReadStream(filePath, js.Dynamic.literal(start = start, end = end))
+                fsModule.createReadStream(filePath, new NodeReadStreamOptions(start, end))
               }
             }
         }
         .handleErrorWith { error =>
           IO {
-            val headersSent = response.selectDynamic("headersSent").asInstanceOf[js.UndefOr[Boolean]].toOption.getOrElse(false)
-            val writableEnded = response.selectDynamic("writableEnded").asInstanceOf[js.UndefOr[Boolean]].toOption.getOrElse(false)
-            if !headersSent && !writableEnded then
+            if !response.headersSent && !response.writableEnded then
               response.writeHead(500)
               response.end(nonBlank(error.getMessage).getOrElse("Failed to stream file"))
             ()
