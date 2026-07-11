@@ -27,10 +27,11 @@ private[sconeplayer] final class MediaPlayerController(
   private val transientNoticeDuration = 3.seconds
   private val playbackFailureNoticeDuration = 6.seconds
   private val chromeAutoHideDelayMillis = 2600L
-  private val chromeAutoHideWatchdogInterval = 250.millis
-  private val playbackPollWhilePlaying = 200.millis
-  private val playbackPollWhileLoaded = 350.millis
-  private val playbackPollWhileIdle = 1.second
+  private val playbackClockInterval = 100.millis
+  private val playbackClockIdleInterval = 1.second
+  private val playbackPollWhilePlaying = 500.millis
+  private val playbackPollWhileLoaded = 1.second
+  private val playbackPollWhileIdle = 2.seconds
   private val trackSelectionRefreshDelay = 200.millis
   private val pendingSeekToleranceSeconds = 1.0d
   private val pendingSeekTimeoutMillis = 2000L
@@ -122,14 +123,23 @@ private[sconeplayer] final class MediaPlayerController(
       !current.urlModalOpen
 
   private def syncChromeAutoHide: IO[Unit] =
-    nowMillis.flatMap { now =>
-      state.update { current =>
+    cancelChromeHide *> nowMillis.flatMap { now =>
+      state.get.flatMap { current =>
         if !chromeAutoHideEligible(current) then
-          if current.chromeVisible || current.screen == Screen.Home then current
-          else current.copy(chromeVisible = true)
-        else if current.chromeVisible && now - current.lastInteractionAt >= chromeAutoHideDelayMillis then
-          current.copy(chromeVisible = false)
-        else current
+          state.update { latest =>
+            if latest.chromeVisible || latest.screen == Screen.Home then latest
+            else latest.copy(chromeVisible = true)
+          }
+        else if !current.chromeVisible then IO.unit
+        else
+          val interactionAt = current.lastInteractionAt
+          val remainingMillis = (chromeAutoHideDelayMillis - (now - interactionAt)).max(0L)
+          (IO.sleep(remainingMillis.millis) *> state.update { latest =>
+            if chromeAutoHideEligible(latest) && latest.lastInteractionAt == interactionAt then latest.copy(chromeVisible = false)
+            else latest
+          }).handleErrorWith(reportAsyncError("chrome auto-hide", _)).start.flatMap { fiber =>
+            chromeHideRef.set(Some(fiber))
+          }
       }
     }
 
@@ -176,42 +186,21 @@ private[sconeplayer] final class MediaPlayerController(
         .start
     }(_.cancel).void
 
-  private def chromeAutoHideWatchdogStep: IO[Unit] =
-    syncChromeAutoHide *> IO.sleep(chromeAutoHideWatchdogInterval)
-
-  private def chromeAutoHideWatchdog: Resource[IO, Unit] =
-    Resource.make {
-      chromeAutoHideWatchdogStep
-        .foreverM
-        .handleErrorWith(reportAsyncError("chrome auto-hide watchdog", _))
-        .start
-    }(_.cancel).void
-
   private def playbackAnimation: Resource[IO, Unit] =
-    Resource.make {
-      IO {
-        var cancelled = false
-        var handle = 0
-        var lastFrameAt = 0.0
-
-        def scheduleNext(): Unit =
-          if !cancelled then
-            handle =
-              dom.window.requestAnimationFrame((timestamp: Double) => {
-                val deltaSeconds =
-                  if lastFrameAt <= 0.0 then 0.0
-                  else ((timestamp - lastFrameAt) / 1000.0).max(0.0)
-                lastFrameAt = timestamp
-                fireAndReport("playback animation")(advancePlaybackClock(deltaSeconds))
-                scheduleNext()
-              })
-
-        scheduleNext()
-        () =>
-          cancelled = true
-          if handle != 0 then dom.window.cancelAnimationFrame(handle)
+    def loop(previousTickMillis: Option[Long]): IO[Unit] =
+      state.get.flatMap { current =>
+        if canAdvancePlaybackClock(current) then
+          nowMillis.flatMap { now =>
+            val advance = previousTickMillis.fold(IO.unit) { previous =>
+              advancePlaybackClock((now - previous).max(0L) / 1000d)
+            }
+            advance *> IO.sleep(playbackClockInterval) *> loop(Some(now))
+          }
+        else
+          IO.sleep(playbackClockIdleInterval) *> loop(None)
       }
-    }(cancel => IO(cancel())).void
+
+    Resource.make(loop(None).handleErrorWith(reportAsyncError("playback clock", _)).start)(_.cancel).void
 
   private def advancePlaybackClock(deltaSeconds: Double): IO[Unit] =
     if deltaSeconds <= 0d then IO.unit
@@ -250,7 +239,6 @@ private[sconeplayer] final class MediaPlayerController(
       _ <- playbackAnimation
       _ <- Resource.eval(ShellBridge.rendererReady)
       _ <- playbackSnapshotPolling
-      _ <- chromeAutoHideWatchdog
       _ <- Resource.eval(ShellBridge.setPlayerVisible(false))
       _ <- Resource.eval(ShellBridge.debugUiEnabled.flatMap(enabled => state.update(_.copy(debugUiEnabled = enabled))))
       _ <- Resource.eval(ShellBridge.debugLogPath.flatMap(path => logDebug(s"debug log file: $path")))
