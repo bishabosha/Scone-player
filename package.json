@@ -28,9 +28,12 @@
     "webtorrent": "^2.5.17",
     "youtube-dl-exec": "^3.0.25"
   },
+  "overrides": {
+    "uint8-util": "2.2.5"
+  },
   "devDependencies": {
     "concurrently": "^9.1.2",
-    "electron": "^31.7.7",
+    "electron": "40.10.2",
     "electron-builder": "^25.1.8",
     "vite": "^5.4.11",
     "wait-on": "^8.0.1"
